@@ -28,7 +28,7 @@ pub trait RendererClient: Send {
         assets: &mut AssetSystem,
         imports: &mut AssetImports,
         selection: Option<SceneSelection>,
-    );
+    ) -> Option<SelectionChange>;
 
     /// update 中的灯光拾取/清空，或 after_prepare 的网格拾取触发产品通知。
     ///

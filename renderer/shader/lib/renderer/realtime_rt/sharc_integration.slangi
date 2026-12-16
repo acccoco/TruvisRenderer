@@ -7,7 +7,7 @@
 ///
 /// 关键不变量：
 /// - Update path 每段独立：用统一 NEE（throughput=1）求当前顶点直接光，BSDF 续路后用
-///   `SharcSetThroughput` 反向回填历史顶点权重；sky/emissive 续命中沿用主路径的 power-heuristic MIS，
+///   `SharcSetThroughput` 反向回填历史顶点权重；sky 续命中沿用主路径的 power-heuristic MIS，
 ///   避免与 NEE 双计能量。
 /// - Update 只写 hashEntries / accumulation（并按 cache resampling 读 resolved）；Resolve 读
 ///   accumulation + 只读历史快照，写 resolved 并清空 accumulation；Snapshot 固定跨槽读取来源。
@@ -191,10 +191,8 @@ struct RtSharc
         RayDesc ray = RtRaygenView::camera_ray(thread_id);
         RtTracePayload payload = RtTracePayload::make(random_seed);
 
-        // 主路径 sky/emissive MIS 需要的上一段 BSDF 状态；camera ray 视为 delta，避免首段误用 MIS。
+        // 主路径 sky MIS 需要的上一段 BSDF 状态；camera ray 视为 delta，避免首段误用 MIS。
         float prev_brdf_pdf = 1.0f;
-        /// 与主路径保持相同的未偏移顶点连接，不能用下一跳 ray origin 代替。
-        float3 previous_position = float3(0.0f);
         bool prev_is_delta = true;
 
         const uint max_update_depth = update_max_depth();
@@ -221,13 +219,7 @@ struct RtSharc
             {
                 /// emission 只传播到之前的顶点，本顶点缓存只存反射 radiance。
                 /// 主路径在查询缓存前已累加本地 emission，避免普通发光材质双计能量。
-                float mis_weight = 1.0f;
-                if (!prev_is_delta && depth > 0)
-                {
-                    const float light_pdf = RtDirectLighting::unified_emissive_hit_pdf(surface, previous_position);
-                    mis_weight = Mis::power_heuristic(prev_brdf_pdf, light_pdf);
-                }
-                SharcUpdateMiss(params, state, surface.emissive * mis_weight);
+                SharcUpdateMiss(params, state, surface.emissive);
             }
             if (surface.material_type == MaterialType::EMISSIVE)
             {
@@ -257,7 +249,6 @@ struct RtSharc
             }
             SharcSetThroughput(state, material_sample.throughput);
             prev_brdf_pdf = material_sample.brdf_pdf;
-            previous_position = surface.position;
             prev_is_delta = surface.is_delta_path();
 
             ray.Origin = material_sample.origin;

@@ -68,7 +68,6 @@ struct RtReservoir
     // valid 只表示存在可着色 winner；零估计候选池仍可有正 M。
     bool valid;
     uint sky_version;
-    uint emissive_version;
     uint analytic_version;
 
     /// 零估计没有 sample identity，但已接受的候选池仍须参与后续 M 与校正分母。
@@ -101,7 +100,6 @@ struct RtReservoir
         reservoir.source_age = 0.0f;
         reservoir.valid = false;
         reservoir.sky_version = engine::binding::gpu_scene.sky_distribution_version;
-        reservoir.emissive_version = engine::binding::gpu_scene.emissive_light_version;
         reservoir.analytic_version = engine::binding::gpu_scene.analytic_light_version;
         return reservoir;
     }
@@ -258,13 +256,13 @@ struct RtRestirDI
 
     static uint4 pack_candidate_d(const RtReservoir reservoir)
     {
-        // D: scene 版本签名。只要 sky/emissive/analytic light 任一语义变化，旧 reservoir
+        // D: scene 版本签名。只要 sky/analytic light 任一语义变化，旧 reservoir
         // 就不能参与复用；这比只靠 CPU reset 更细，能覆盖 scene 内容变化。
         return uint4(
             reservoir.sky_version,
-            reservoir.emissive_version,
             reservoir.analytic_version,
-            reservoir.sample_key.valid ? 1u : 0u
+            reservoir.sample_key.valid ? 1u : 0u,
+            0u
         );
     }
 
@@ -275,7 +273,7 @@ struct RtRestirDI
         reservoir.sample_key.kind = a.x;
         reservoir.sample_key.light_index = a.y;
         reservoir.sample_key.class_mask = a.z;
-        reservoir.sample_key.valid = d.w != 0u;
+        reservoir.sample_key.valid = d.z != 0u;
         reservoir.sample_key.sample = b;
         reservoir.weight_sum = c.x;
         reservoir.target = c.y;
@@ -283,8 +281,7 @@ struct RtRestirDI
         reservoir.source_age = c.w;
         reservoir.valid = a.w != 0u;
         reservoir.sky_version = d.x;
-        reservoir.emissive_version = d.y;
-        reservoir.analytic_version = d.z;
+        reservoir.analytic_version = d.y;
         if (!all(isfinite(b)) || !all(isfinite(c)) || reservoir.m <= 0.0f || reservoir.source_age < 0.0f ||
             (reservoir.valid
                 ? !reservoir.sample_key.valid || a.x == 0u || reservoir.weight_sum <= 0.0f || reservoir.target <= 0.0f
@@ -447,8 +444,6 @@ struct RtRestirDI
         surface.position = primary_key.position;
         surface.object_position = float3(0.0f);
         surface.instance_id = 0;
-        surface.geometry_id = 0;
-        surface.primitive_id = 0;
         surface.forward_normal = primary_key.valid ? normalize(primary_key.normal) : float3(0.0f, 1.0f, 0.0f);
         surface.origin_normal = primary_key.valid ? primary_key.origin_normal : float3(0.0f, 1.0f, 0.0f);
         surface.object_normal = surface.forward_normal;
@@ -511,7 +506,6 @@ struct RtRestirDI
     static bool reservoir_history_versions_match(const RtReservoir reservoir)
     {
         return reservoir.sky_version == engine::binding::gpu_scene.sky_distribution_version &&
-            reservoir.emissive_version == engine::binding::gpu_scene.emissive_light_version &&
             reservoir.analytic_version == engine::binding::gpu_scene.analytic_light_version;
     }
 
@@ -587,7 +581,6 @@ struct RtRestirDI
             reservoir.source_age = source_age;
             reservoir.valid = true;
             reservoir.sky_version = engine::binding::gpu_scene.sky_distribution_version;
-            reservoir.emissive_version = engine::binding::gpu_scene.emissive_light_version;
             reservoir.analytic_version = engine::binding::gpu_scene.analytic_light_version;
         }
         reservoir.weight_sum = sum;

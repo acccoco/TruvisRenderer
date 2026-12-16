@@ -24,8 +24,15 @@ impl RendererClient for CornellAppClient {
         self.scene.initialize(world, assets, imports, camera);
     }
 
-    fn tick(&mut self, world: &mut GameWorld, assets: &mut AssetSystem, imports: &mut AssetImports, _selection: Option<SceneSelection>) {
-        self.scene.update(world, assets, imports);
+    fn tick(
+        &mut self,
+        world: &mut GameWorld,
+        assets: &mut AssetSystem,
+        _imports: &mut AssetImports,
+        _selection: Option<SceneSelection>,
+    ) -> Option<SelectionChange> {
+        self.scene.update(world, assets);
+        None
     }
 
     /// 没有外部 Editor 消费通知；Renderer 自己仍正常维护 selection 和描边。

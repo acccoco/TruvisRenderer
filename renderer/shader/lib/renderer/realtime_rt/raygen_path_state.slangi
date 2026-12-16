@@ -20,8 +20,6 @@ struct RtPathState
     float3 roulette_throughput;
     /// 上一次非 delta BRDF 采样的 PDF，用于 sky miss 的 MIS 权重。
     float prev_brdf_pdf;
-    /// 上一次散射的未偏移表面位置，用于查询同一 NEE 几何连接的 emissive PDF。
-    float3 previous_position;
     /// 上一次事件是否为 delta 路径；delta 路径不与环境采样做 MIS。
     bool prev_is_delta;
 
@@ -32,7 +30,6 @@ struct RtPathState
         state.throughput = float3(1.0f);
         state.roulette_throughput = float3(1.0f);
         state.prev_brdf_pdf = 1.0f;
-        state.previous_position = float3(0.0f);
         state.prev_is_delta = true;
         return state;
     }
@@ -63,18 +60,10 @@ struct RtPathState
     }
 
     [mutating]
-    float3 add_emissive(uint depth, const RtSurfaceHit surface)
+    float3 add_emissive(const RtSurfaceHit surface)
     {
-        float mis_weight = 1.0f;
-        // camera ray 或 delta 链路直接看到自发光面时保留旧的完整累加语义。只有非 delta
-        // BRDF 路径命中 emissive surface 时，才查询同一套 emissive light PDF 做 MIS，
-        // 避免 BRDF 命中与 emissive NEE 重复计算同一份直接光贡献。
-        if (!prev_is_delta && depth > 0)
-        {
-            const float light_pdf = RtDirectLighting::unified_emissive_hit_pdf(surface, previous_position);
-            mis_weight = Mis::power_heuristic(prev_brdf_pdf, light_pdf);
-        }
-        const float3 contribution = surface.emissive * throughput * mis_weight;
+        /// 只有实际命中才估计表面发射，无需与其他采样策略分摊权重。
+        const float3 contribution = surface.emissive * throughput;
         radiance += contribution;
         return contribution;
     }
@@ -86,7 +75,6 @@ struct RtPathState
         throughput *= sample.throughput;
         roulette_throughput *= sample.roulette_throughput;
         prev_brdf_pdf = sample.brdf_pdf;
-        previous_position = surface.position;
         prev_is_delta = surface.is_delta_path();
     }
 

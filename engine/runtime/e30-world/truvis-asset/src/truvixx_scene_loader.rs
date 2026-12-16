@@ -2,7 +2,7 @@
 //!
 //! 本模块运行在 asset 后台线程中，职责只到“从 C++ importer 复制出 owned CPU 数据”。
 //! `TruvixxSceneHandle`、C 字符串指针和 mesh attribute raw pointer 都不能跨出本文件；
-//! 返回给 `AssetLoadService` 的 `RawSceneData` 只能包含 Rust 自己拥有的 `Vec`、`PathBuf` 和普通索引。
+//! 返回给 `AssetLoadService` 的 `ImportedModel` 只能包含 Rust 自己拥有的 `Vec`、`PathBuf` 和普通索引。
 
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -12,32 +12,8 @@ use truvis_assimp_binding::truvixx;
 
 use crate::material_texture::{TextureChannel, TextureSlot};
 
-use crate::asset_load_worker::{LoadResult, SceneLoadRequest};
-use crate::handle::{
-    CoverageMode, MaterialClass, MeshData, RawMaterialData, RawSceneData, RawSceneInstanceData, RawTextureSource,
-    SubmeshData,
-};
-
-/// 实际的 scene 导入任务。
-///
-/// 只复制 owned CPU 数据，不把 `TruvixxSceneHandle` 或 raw pointer 传回 Rust runtime。
-/// 整个任务的 panic 由 `AssetLoadWorker` 转为失败结果，包含入口和失败诊断。
-/// `req.handle` 只关联一次性加载请求，不是长期 asset 身份，也不参与 FFI 调用。
-pub(crate) fn load_scene_task(req: SceneLoadRequest) -> LoadResult {
-    let _span = tracy_client::span!("load_scene_task");
-    log::info!("Loading scene: {:?}", req.desc.path);
-
-    match TruvixxSceneReader::load_path(&req.desc.path) {
-        Ok(data) => LoadResult::SceneSuccess {
-            handle: req.handle,
-            data,
-        },
-        Err(error) => {
-            log::error!("Failed to load scene {:?}: {}", req.desc.path, error);
-            LoadResult::SceneFailure(req.handle, error)
-        }
-    }
-}
+use crate::handle::{CoverageMode, MaterialClass, MeshData, RawMaterialData, RawTextureSource, SubmeshData};
+use crate::prefab::{ImportedModel, Node, NodeId, RawBinding, RootSet};
 
 /// C++ scene handle 的唯一 owner。
 ///
@@ -67,7 +43,7 @@ impl Drop for TruvixxSceneGuard {
 /// Reader 不拥有 handle，只借用 `TruvixxSceneGuard`。所有从 C ABI 读取出的 raw pointer
 /// 都必须在 reader 方法内立即复制成 Rust owned 数据，不能跨过 guard 生命周期边界。
 /// 它也是本文件内 unsafe FFI 读取和 ABI 转换的收敛点，外层任务只关心成功数据或错误文本。
-struct TruvixxSceneReader<'a> {
+pub(crate) struct TruvixxSceneReader<'a> {
     /// scene handle 的生命周期锚点。
     ///
     /// 只保存 guard 借用而不是裸 handle 所有权，是为了让 reader 的所有读取都显式受
@@ -75,7 +51,7 @@ struct TruvixxSceneReader<'a> {
     scene: &'a TruvixxSceneGuard,
     /// 原始 scene 路径。
     ///
-    /// 该路径会原样写入 `RawSceneData::source_path`，后续由 `AssetSystem`
+    /// 该路径会原样写入 `ImportedModel::source_path`，后续由 `AssetSystem`
     /// 使用它解析 material 中的相对 texture path。
     source_path: &'a Path,
     /// 当前导入源的显示名。
@@ -89,7 +65,7 @@ impl TruvixxSceneReader<'_> {
     ///
     /// 这里是 C++ importer 进入 Rust asset 状态机的唯一入口：路径校验、C 字符串构造、
     /// scene handle 创建、导入成功检查和最终 CPU 数据复制都按固定顺序完成。
-    fn load_path(path: &Path) -> Result<RawSceneData, String> {
+    pub(crate) fn load_path(path: &Path) -> Result<ImportedModel, String> {
         if !path.exists() {
             return Err(format!("scene file does not exist: {:?}", path));
         }
@@ -164,7 +140,7 @@ impl TruvixxSceneReader<'_> {
     /// 该函数定义 FFI 数据离开 C++ importer 的总边界：mesh/material/instance 会在这里
     /// 逐项复制成 Rust owned 数据；scene 内部索引仍保持 importer 返回的原始编号，
     /// 稍后由 `AssetSystem` 转换成稳定 scene handle。
-    fn copy_scene(&self) -> Result<RawSceneData, String> {
+    fn copy_scene(&self) -> Result<ImportedModel, String> {
         // 这里是 FFI 生命周期边界：所有 mesh/material/instance 数据都必须复制进
         // Rust owned buffer，返回后 `TruvixxSceneGuard` 会释放 C++ scene。
         let mesh_count = unsafe { truvixx::truvixx_scene_mesh_count(self.handle()) };
@@ -186,12 +162,16 @@ impl TruvixxSceneReader<'_> {
             instances.extend(self.copy_instance(instance_index, mesh_count, material_count)?);
         }
 
-        Ok(RawSceneData {
+        Ok(ImportedModel {
             source_path: self.source_path.to_path_buf(),
-            name: self.model_name.clone(),
             meshes,
             materials,
-            instances,
+            scenes: vec![RootSet {
+                name: None,
+                roots: (0..instances.len()).map(NodeId).collect(),
+            }],
+            default_scene: None,
+            nodes: instances,
         })
     }
 
@@ -253,7 +233,7 @@ impl TruvixxSceneReader<'_> {
             name: format!("{}-{}", self.model_name, mesh_index),
         };
         // 在成功事件前复用注册/上传的几何契约，避免到 AssetSystem 才发现坏的后续 mesh。
-        submesh.normalize_imported_frame()?;
+        submesh.normalize_imported_frame(true)?;
         Ok(MeshData::from_single_submesh(submesh))
     }
 
@@ -309,17 +289,13 @@ impl TruvixxSceneReader<'_> {
         }
     }
 
-    /// 复制一个 Assimp node 对应的 prefab instance 记录。
-    ///
-    /// 一个 node 可能引用多个 mesh，因此这里会拆成多条 `RawSceneInstanceData`。
-    /// 返回值仍使用导入源内部的 mesh/material index，避免后台 FFI 任务直接分配
-    /// scene handle 或 render-side GPU slot。
+    /// 原生接口只暴露世界矩阵。每个几何实例独立作为根，保持原有位置和材质。
     fn copy_instance(
         &self,
         instance_index: u32,
         scene_mesh_count: u32,
         scene_material_count: u32,
-    ) -> Result<Vec<RawSceneInstanceData>, String> {
+    ) -> Result<Vec<Node<RawBinding>>, String> {
         let mut instance = truvixx::TruvixxInstance::default();
         let res = unsafe { truvixx::truvixx_instance_get(self.handle(), instance_index, &mut instance as *mut _) };
         if res != truvixx::ResType_ResTypeSuccess {
@@ -369,10 +345,13 @@ impl TruvixxSceneReader<'_> {
             .into_iter()
             .zip(material_indices)
             .enumerate()
-            .map(|(submesh_index, (mesh_index, material_index))| RawSceneInstanceData {
-                mesh_index,
-                material_indices: vec![material_index],
-                transform,
+            .map(|(submesh_index, (mesh_index, material_index))| Node {
+                mesh: Some(RawBinding {
+                    mesh_index,
+                    material_indices: vec![material_index],
+                }),
+                children: Vec::new(),
+                local_transform: transform,
                 name: if instance_name.is_empty() {
                     format!("instance-{}-{}", instance_index, submesh_index)
                 } else {

@@ -6,12 +6,11 @@
 #include "lib/renderer/realtime_rt/payload.slangi"
 #include "lib/renderer/ray_numeric.slangi"
 #include "lib/engine/core/bindless.slangi"
+#include "lib/engine/scene/material_access.slangi"
 #include "lib/engine/core/sample.slangi"
 #include "lib/renderer/lighting/env_map.slangi"
 #include "lib/engine/lighting/mis.slangi"
 #include "lib/renderer/realtime_rt/raygen_material.slangi"
-#include "lib/engine/scene/material_access.slangi"
-#include "lib/engine/scene/scene_access.slangi"
 
 struct RtLightSampleKey
 {
@@ -23,7 +22,7 @@ struct RtLightSampleKey
     /// 旧 key 的 proposal PDF 已经不再属于当前统一 light strategy，必须拒绝。
     uint class_mask;
     bool valid;
-    /// light-side 参数：HDRI 存方向，emissive 存 barycentric，sphere analytic 存 sample normal，
+    /// light-side 参数：HDRI 存方向，sphere analytic 存 sample normal，
     /// area light 存局部 [-1,1]x[-1,1] 参数。这里不保存旧 shading point 的 direction/distance。
     float4 sample;
 
@@ -41,8 +40,7 @@ struct RtLightSampleKey
 
 struct RtLightCandidate
 {
-    /// 候选来源。HDRI 与 emissive triangle 已共用同一条 shade/eval 路径；
-    /// 后续 analytic light 也应保持这个 light-side PDF 契约。
+    /// HDRI 与解析光源共用同一套候选评估与可见性测试。
     uint kind;
     /// 从 shading point 指向 light sample 的世界空间单位方向。
     float3 direction;
@@ -66,24 +64,19 @@ struct RtLightCandidate
         return 1;
     }
 
-    static uint kind_emissive_triangle()
+    static uint kind_analytic_point()
     {
         return 2;
     }
 
-    static uint kind_analytic_point()
+    static uint kind_analytic_spot()
     {
         return 3;
     }
 
-    static uint kind_analytic_spot()
-    {
-        return 4;
-    }
-
     static uint kind_analytic_area()
     {
-        return 5;
+        return 4;
     }
 
     static bool is_analytic_kind(const uint candidate_kind)
@@ -137,14 +130,9 @@ struct RtDirectLighting
         return 1u;
     }
 
-    static uint light_class_mask_emissive()
-    {
-        return 2u;
-    }
-
     static uint light_class_mask_analytic()
     {
-        return 4u;
+        return 2u;
     }
 
     /// shadow ray 只需要判断是否有任何可见几何遮挡，不运行 closest-hit。
@@ -206,34 +194,6 @@ struct RtDirectLighting
         return ray;
     }
 
-    /// 发光几何的 visibility 连接两端偏移后的点；仅扣起点偏移的方向投影既不能修复
-    /// 横向错位，也不能防止目标三角形在区间末端自遮挡。PDF/BSDF 仍使用原始顶点连接。
-    /// 参考 PBRT ray.h::SpawnRayTo 的双表面连接，复用本项目的 origin offset 与单位方向契约。
-    static RayDesc make_emissive_visibility_ray(
-        const RtSurfaceHit surface,
-        const float3 light_position,
-        const float3 light_normal
-    )
-    {
-        const float3 to_light = light_position - surface.position;
-        RayDesc ray;
-        ray.Origin = offset_ray_origin(surface.position, surface.origin_normal, to_light);
-        const float3 target = offset_ray_origin(light_position, light_normal, ray.Origin - light_position);
-        const float3 segment = target - ray.Origin;
-        const float distance = length(segment);
-        ray.TMin = RT_PRIMARY_T_MIN;
-        ray.TMax = 0.0f;
-        ray.Direction = float3(0.0f);
-        /// 两侧偏移已相交/交错时不存在可信的正向区间；调用方按空候选丢弃，不反向追踪。
-        if (distance > RT_DISTANCE_GUARD && dot(light_position - ray.Origin, to_light) > 0.0f &&
-            dot(segment, to_light) > 0.0f)
-        {
-            ray.Direction = segment / distance;
-            ray.TMax = distance;
-        }
-        return ray;
-    }
-
     /// 生成 HDRI 直接光候选。
     ///
     /// light-side PDF 统一写入 solid-angle 度量；HDRI importance sampling 与 uniform fallback
@@ -284,13 +244,6 @@ struct RtDirectLighting
         return candidate;
     }
 
-    static bool emissive_nee_enabled()
-    {
-        return push_const.emissive_nee_enabled != 0 &&
-            engine::binding::gpu_scene.emissive_light_enabled != 0 &&
-            engine::binding::gpu_scene.emissive_light_count > 0;
-    }
-
     /// 面积均匀采样到 solid-angle 的共同换算；调用方决定单面余弦或双面绝对余弦。
     static float area_solid_angle_pdf(const float select_pdf, const float area, const float light_cos, const float distance)
     {
@@ -306,104 +259,10 @@ struct RtDirectLighting
         }
 
         /// 先构造无量纲距离，避免 select_pdf/area 中间溢出或下溢后再乘 distance²。
-        /// 同一函数也服务 hit PDF；不可表示的最终密度两侧均视为不可采样，不把 Inf 送入 MIS。
+        /// 初采样与候选重建都丢弃不可表示的密度，避免 Inf 进入 MIS。
         const float scaled_distance = (distance * sqrt(select_pdf)) / sqrt(area);
         const float pdf = scaled_distance * (scaled_distance / light_cos);
         return isfinite(pdf) ? pdf : 0.0f;
-    }
-
-    /// Emissive triangle 的命中和 NEE 使用同一双面概率度量。
-    static float emissive_solid_angle_pdf(
-        const engine::light::EmissiveTriangleLight light,
-        const float3 light_dir,
-        const float distance
-    )
-    {
-        return area_solid_angle_pdf(light.select_pdf, light.area, abs(dot(light.normal, -light_dir)), distance);
-    }
-
-    static float3 evaluate_emissive(engine::material::PbrMaterial* mat, const engine::light::EmissiveTriangleLight light, float3 bary)
-    {
-        engine::geometry::Geometry* geom = SceneAccess::get_geometry(light.instance_id, light.geometry_id);
-        const uint3 tri = GeometryEval::triangle(geom, light.primitive_id);
-        const float2 uv = GeometryEval::interp_uv(geom, tri, bary.yz);
-        if (MaterialOpacity::is_cutout(mat, uv)) return float3(0);
-        return MaterialAccess::emission(mat, uv);
-    }
-
-    static float3 sample_triangle_barycentrics(inout uint seed)
-    {
-        const float u0 = Random::rnd(seed);
-        const float u1 = Random::rnd(seed);
-        const float su0 = sqrt(u0);
-        return float3(1.0f - su0, su0 * (1.0f - u1), su0 * u1);
-    }
-
-    static RtLightCandidate sample_emissive_candidate(
-        inout RtTracePayload payload,
-        const RtSurfaceHit surface
-    )
-    {
-        RtLightCandidate candidate = RtLightCandidate::empty();
-        if (!emissive_nee_enabled() || surface.is_delta_path())
-        {
-            return candidate;
-        }
-
-        const uint alias_count = engine::binding::gpu_scene.emissive_light_count;
-        const uint column = min((uint)(Random::rnd(payload.random_seed) * (float)alias_count), alias_count - 1);
-        const engine::light::EmissiveLightAliasEntry alias_entry = engine::binding::gpu_scene.emissive_light_alias_table[column];
-        const float alias_probability = clamp(alias_entry.alias_probability, 0.0f, 1.0f);
-        const uint light_index = Random::rnd(payload.random_seed) < alias_probability
-            ? alias_entry.light_index
-            : alias_entry.alias_light_index;
-        const engine::light::EmissiveTriangleLight light = engine::binding::gpu_scene.emissive_triangle_lights[light_index];
-
-        const float3 bary = sample_triangle_barycentrics(payload.random_seed);
-        const float3 light_position = light.p0 * bary.x + light.p1 * bary.y + light.p2 * bary.z;
-        const float3 to_light = light_position - surface.position;
-        const float distance = length(to_light);
-        if (distance <= RT_DISTANCE_GUARD)
-        {
-            return candidate;
-        }
-
-        const float3 light_dir = to_light / distance;
-        const float solid_angle_pdf = emissive_solid_angle_pdf(light, light_dir, distance);
-        if (solid_angle_pdf <= 0.0f)
-        {
-            return candidate;
-        }
-
-        const float ndotl = dot(surface.forward_normal, light_dir);
-        if (ndotl <= 0.0f)
-        {
-            return candidate;
-        }
-
-        engine::material::PbrMaterial* mat = engine::binding::gpu_scene.all_mats + light.material_slot;
-        const float3 emission = evaluate_emissive(mat, light, bary);
-
-        candidate.kind = RtLightCandidate::kind_emissive_triangle();
-        candidate.direction = light_dir;
-        candidate.distance = distance;
-        candidate.radiance = emission;
-        candidate.light_cos = abs(dot(light.normal, -light_dir));
-        candidate.solid_angle_pdf = solid_angle_pdf;
-
-        candidate.shadow_ray = make_emissive_visibility_ray(surface, light_position, light.normal);
-        if (candidate.shadow_ray.TMax <= candidate.shadow_ray.TMin)
-        {
-            return RtLightCandidate::empty();
-        }
-        candidate.sample_key.kind = RtLightCandidate::kind_emissive_triangle();
-        candidate.sample_key.light_index = light_index;
-        candidate.sample_key.class_mask = current_light_class_mask();
-        candidate.sample_key.sample = float4(bary, 0.0f);
-        candidate.sample_key.valid = true;
-
-        candidate.valid = true;
-        return candidate;
     }
 
     static uint analytic_light_count()
@@ -421,10 +280,6 @@ struct RtDirectLighting
         // class mask 是统一 light strategy 的最小签名。它不表示某个候选实际来自哪些 class，
         // 而是生成该候选时 proposal PDF 中包含的 class 集合。
         uint mask = light_class_mask_hdri();
-        if (emissive_nee_enabled())
-        {
-            mask |= light_class_mask_emissive();
-        }
         if (analytic_nee_enabled())
         {
             mask |= light_class_mask_analytic();
@@ -455,7 +310,7 @@ struct RtDirectLighting
 
     /// 从 shading point 对半径 0.005 m 的 analytic sphere emitter 做可见 solid-angle cone 采样。
     ///
-    /// 这里的 PDF 直接处在 solid angle 度量，和 HDRI / emissive triangle candidate 的 shade
+    /// 这里的 PDF 直接处在 solid angle 度量，和 HDRI candidate 的 shade
     /// 契约一致。sphere emitter v1 不写入 TLAS，也不会被 BRDF path 直接命中，因此只作为 NEE
     /// 光源侧候选参与后续 analytic shade。
     static RtLightCandidate sample_sphere_emitter_candidate(
@@ -655,7 +510,7 @@ struct RtDirectLighting
         candidate.radiance = area_light.radiance;
         candidate.light_cos = light_cos;
         // area light 是单面 emitter。这里把面积均匀采样转换到 solid-angle PDF，
-        // 与 HDRI / emissive / BRDF PDF 处在同一度量后再进入统一候选系统。
+        // 与 HDRI / BRDF PDF 处在同一度量后再进入统一候选系统。
         candidate.solid_angle_pdf = pdf;
 
         candidate.shadow_ray = make_visibility_ray(surface, light_dir, distance, true);
@@ -762,64 +617,6 @@ struct RtDirectLighting
         const float2 env_uv = EnvMap::dir_to_uv(light_dir);
         candidate.radiance = BindlessSrv::sample_level(engine::binding::gpu_scene.sky, env_uv, engine::binding::gpu_scene.sky_sampler_type, 0.0f).xyz *
             push_const.sky_brightness;
-        candidate.sample_key = key;
-        candidate.valid = true;
-        return candidate;
-    }
-
-    static bool barycentric_valid(const float3 bary)
-    {
-        return bary.x >= -1e-4f && bary.y >= -1e-4f && bary.z >= -1e-4f &&
-            abs((bary.x + bary.y + bary.z) - 1.0f) <= 1e-3f;
-    }
-
-    static RtLightCandidate reconstruct_emissive_candidate(const RtLightSampleKey key, const RtSurfaceHit surface)
-    {
-        // emissive key 使用 triangle record index + barycentric。record_count 是完整
-        // triangle_lights buffer 长度，不是 alias table entry 数；旧 index 越界必须直接失效。
-        RtLightCandidate candidate = RtLightCandidate::empty();
-        if (!sample_key_matches_current_class_mask(key) || key.kind != RtLightCandidate::kind_emissive_triangle() ||
-            !emissive_nee_enabled() || key.light_index >= engine::binding::gpu_scene.emissive_light_record_count)
-        {
-            return candidate;
-        }
-
-        const float3 bary = key.sample.xyz;
-        if (!barycentric_valid(bary))
-        {
-            return candidate;
-        }
-
-        const engine::light::EmissiveTriangleLight light = engine::binding::gpu_scene.emissive_triangle_lights[key.light_index];
-        const float3 light_position = light.p0 * bary.x + light.p1 * bary.y + light.p2 * bary.z;
-        const float3 to_light = light_position - surface.position;
-        const float distance = length(to_light);
-        if (distance <= RT_DISTANCE_GUARD)
-        {
-            return candidate;
-        }
-
-        const float3 light_dir = to_light / distance;
-        const float solid_angle_pdf = emissive_solid_angle_pdf(light, light_dir, distance) * unified_light_class_pdf();
-        if (solid_angle_pdf <= 0.0f || dot(surface.forward_normal, light_dir) <= 0.0f)
-        {
-            return candidate;
-        }
-
-        engine::material::PbrMaterial* mat = engine::binding::gpu_scene.all_mats + light.material_slot;
-        const float3 emission = evaluate_emissive(mat, light, bary);
-
-        candidate.kind = RtLightCandidate::kind_emissive_triangle();
-        candidate.direction = light_dir;
-        candidate.distance = distance;
-        candidate.radiance = emission;
-        candidate.light_cos = abs(dot(light.normal, -light_dir));
-        candidate.solid_angle_pdf = solid_angle_pdf;
-        candidate.shadow_ray = make_emissive_visibility_ray(surface, light_position, light.normal);
-        if (candidate.shadow_ray.TMax <= candidate.shadow_ray.TMin)
-        {
-            return RtLightCandidate::empty();
-        }
         candidate.sample_key = key;
         candidate.valid = true;
         return candidate;
@@ -961,10 +758,6 @@ struct RtDirectLighting
         {
             return reconstruct_hdri_candidate(key, surface);
         }
-        if (key.kind == RtLightCandidate::kind_emissive_triangle())
-        {
-            return reconstruct_emissive_candidate(key, surface);
-        }
         if (!analytic_nee_enabled())
         {
             return RtLightCandidate::empty();
@@ -982,20 +775,6 @@ struct RtDirectLighting
             return reconstruct_area_candidate(key, surface);
         }
         return RtLightCandidate::empty();
-    }
-
-    static uint unified_light_class_count()
-    {
-        uint class_count = 1;
-        if (emissive_nee_enabled())
-        {
-            class_count += 1;
-        }
-        if (analytic_nee_enabled())
-        {
-            class_count += 1;
-        }
-        return class_count;
     }
 
     static RtLightCandidate apply_light_class_pdf(
@@ -1018,9 +797,6 @@ struct RtDirectLighting
     }
 
     /// 按启用的 light class 均匀生成一个直接光候选。
-    ///
-    /// v1 只统一候选入口，不扩展 CPU/GPU power ABI：HDRI、emissive triangle 和 analytic
-    /// light 仍由各自已有 sampler 负责 class 内部的 PDF、visibility ray 和 radiance 语义。
     static RtLightCandidate sample_unified_candidate(
         inout RtTracePayload payload,
         const RtSurfaceHit surface
@@ -1031,99 +807,22 @@ struct RtDirectLighting
             return RtLightCandidate::empty();
         }
 
-        const uint class_count = unified_light_class_count();
-        const uint selected = min((uint)(Random::rnd(payload.random_seed) * (float)class_count), class_count - 1);
-        const float class_pdf = 1.0f / (float)class_count;
-
-        uint class_index = selected;
-        if (class_index == 0)
-        {
-            return apply_light_class_pdf(sample_hdri_candidate(payload, surface), class_pdf);
-        }
-        class_index -= 1;
-
-        if (emissive_nee_enabled())
-        {
-            if (class_index == 0)
-            {
-                return apply_light_class_pdf(sample_emissive_candidate(payload, surface), class_pdf);
-            }
-            class_index -= 1;
-        }
-
-        if (analytic_nee_enabled() && class_index == 0)
+        const float class_pdf = unified_light_class_pdf();
+        if (class_pdf < 1.0f && Random::rnd(payload.random_seed) >= class_pdf)
         {
             return apply_light_class_pdf(sample_analytic_candidate(payload, surface), class_pdf);
         }
-
-        return RtLightCandidate::empty();
+        return apply_light_class_pdf(sample_hdri_candidate(payload, surface), class_pdf);
     }
 
     static float unified_light_class_pdf()
     {
-        return 1.0f / (float)unified_light_class_count();
+        return analytic_nee_enabled() ? 0.5f : 1.0f;
     }
 
     static float unified_hdri_pdf(const float3 light_dir)
     {
         return EnvMap::pdf(light_dir) * unified_light_class_pdf();
-    }
-
-    /// 查询 BRDF 路径命中的 emissive surface 如果由 emissive NEE 采样器生成时的 solid-angle PDF。
-    ///
-    /// 这里不做 lookup table：`GeometryIndex()` 是 instance-local submesh，`PrimitiveIndex()`
-    /// 是 submesh-local triangle，因此直接用 base map 加 primitive id 定位 record。这个契约
-    /// 与 `instance_geometry_map` / `instance_material_map` 的索引形状保持一致。
-    static float emissive_hit_pdf(const RtSurfaceHit surface, const float3 previous_position)
-    {
-        /// 普通 Surface/Transmission 也可带 emission；NEE 的竞争域由光源表决定，不由 BSDF 类别决定。
-        if (!surface.is_surface())
-        {
-            return 0.0f;
-        }
-
-        engine::scene::Instance* instance = SceneAccess::instance(surface.instance_id);
-        if (surface.geometry_id >= instance.geometry_count)
-        {
-            return 0.0f;
-        }
-
-        const uint map_index = instance.geometry_indirect_idx + surface.geometry_id;
-        const uint base_index = engine::binding::gpu_scene.instance_emissive_triangle_base_map[map_index];
-        if (base_index == 0xFFFFFFFFu)
-        {
-            return 0.0f;
-        }
-
-        const engine::light::EmissiveTriangleLight light = engine::binding::gpu_scene.emissive_triangle_lights[base_index + surface.primitive_id];
-        if (light.instance_id != surface.instance_id ||
-            light.geometry_id != surface.geometry_id ||
-            light.primitive_id != surface.primitive_id)
-        {
-            return 0.0f;
-        }
-
-        /// NEE 的密度定义在未偏移的表面连接线上；traversal hit_t 从偏移后的 ray origin 起算，
-        /// 不能替代两个表面顶点间的距离，也不能沿用偏移射线的方向计算光源余弦。
-        const float3 to_light = surface.position - previous_position;
-        const float distance = length(to_light);
-        if (distance <= RT_DISTANCE_GUARD)
-        {
-            return 0.0f;
-        }
-        return emissive_solid_angle_pdf(light, to_light / distance, distance);
-    }
-
-    static float unified_emissive_hit_pdf(const RtSurfaceHit surface, const float3 previous_position)
-    {
-        if (!emissive_nee_enabled())
-        {
-            return 0.0f;
-        }
-
-        // BRDF 命中 emissive surface 时，需要和统一 light strategy 竞争，而不是只和
-        // emissive class 内部采样器竞争；因此这里把 class 选择概率一并乘入。
-        return emissive_hit_pdf(surface, previous_position) * unified_light_class_pdf();
     }
 
     static bool is_candidate_visible(RaytracingAccelerationStructure tlas, const RtLightCandidate candidate)
@@ -1260,7 +959,7 @@ struct RtDirectLighting
         return result;
     }
 
-    /// HDRI / emissive triangle 有对应的 BRDF miss / hit 竞争估计器，因此使用 power heuristic MIS。
+    /// HDRI 有对应的 BRDF miss 竞争估计器，因此使用 power heuristic MIS。
     static RtDirectLightingSample shade_candidate(
         const RtLightCandidate candidate,
         const RtSurfaceHit surface,

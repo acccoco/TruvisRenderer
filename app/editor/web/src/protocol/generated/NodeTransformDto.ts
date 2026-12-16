@@ -3,7 +3,7 @@
 /**
  * World 空间的只读 TRS 投影，数学转换由 World 完成，不由协议或客户端执行。
  */
-export type InstanceTransformDto = {
+export type NodeTransformDto = {
 /**
  * 沿用项目世界单位，不做单位换算。
  */

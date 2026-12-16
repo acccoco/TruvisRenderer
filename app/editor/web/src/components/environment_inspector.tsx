@@ -15,12 +15,12 @@ export function EnvironmentInspector({ details, status, draft, desktopSky, onDra
         onChange={(event) => { const enabled = event.target.checked; onDraft({ enabled }); void onCommit({ enabled }); }} /></label>
       <NumberField label="Brightness" value={draft.brightness ?? details.brightness} min={0}
         onDraft={(brightness) => onDraft({ brightness })} onCommit={(brightness) => void onCommit({ brightness })} />
-      <div className="instance-detail-section"><h3>HDRI texture</h3><p className="texture-file" title={details.file_name ?? ''}>{details.file_name ?? 'Not set'}</p>
+      <div className="node-detail-section"><h3>HDRI texture</h3><p className="texture-file" title={details.file_name ?? ''}>{details.file_name ?? 'Not set'}</p>
         <p>CPU load: {details.load_state}</p>
         <button type="button" disabled={!desktopSky.state.supported || desktopSky.state.selecting} onClick={() => void desktopSky.chooseHdri()}>
           {desktopSky.state.selecting ? 'Choosing…' : 'Choose HDRI'}</button>
-        <p className="instance-detail-note">{desktopSky.state.supported ? 'CPU ready does not confirm GPU upload or rendering completion.' : 'File selection is available in the desktop editor.'}</p>
+        <p className="node-detail-note">{desktopSky.state.supported ? 'CPU ready does not confirm GPU upload or rendering completion.' : 'File selection is available in the desktop editor.'}</p>
       </div>
-    </div> : <p className="instance-detail-note">{status === 'loading' ? 'Loading environment…' : 'Environment unavailable. Refresh to retry.'}</p>}
+    </div> : <p className="node-detail-note">{status === 'loading' ? 'Loading environment…' : 'Environment unavailable. Refresh to retry.'}</p>}
   </section>;
 }

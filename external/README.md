@@ -7,6 +7,7 @@
 - `slang/`：Slang 编译器、运行库、头文件和 CMake package，用于 `shader-build` 编译 shader。
 - `tracy/`：Tracy profiler / capture / export 工具。
 - `streamline-sdk/`：Streamline SDK 下载产物，提供头文件、链接库和 runtime DLL；该目录不进入 git。
+- `dlss-rr/`：单独固定 [NVIDIA DLSS v310.7.0](https://github.com/NVIDIA/DLSS/tree/a291cc7d2cc642a51566f3dfd5376f635cd1b284) 的 x64 发布版 `nvngx_dlssd.dll`，已有工作区执行 `just fetch-res dlss-rr` 即可补齐。Streamline 2.14.1 随附的 RR 310.9.1 在首次执行时对内部曝光纹理产生 Vulkan 写入冲突，开发版还涉及分析纹理。参见 [Streamline #126](https://github.com/NVIDIA-RTX/Streamline/issues/126)。更新时应开启同步校验并在运行中切换 RR。
 - `rtx-remix/`：RTX Remix Runtime 参考源码，保留 `.git`，不递归下载 submodule；该目录不进入 git。
 - `dlss-sdk/`：与 Remix 配套的 NGX 基础头文件、链接库和 DLSS 二进制，保留 `.git`；该目录不进入 git。
 - `dlss-nr-sdk/`：Remix DLSS-NR 专用头文件和 x64/ARM64 runtime DLL，保留原包目录和许可证；该目录不进入 git。

@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   EditorCommand, EditorNotification, EditorQuery, EditorRequest, EditorResponse,
-  EnvironmentDetailsDto, EnvironmentPatch, InstanceDetailsDto, LightDetailsDto, LightPatch,
+  EnvironmentDetailsDto, EnvironmentPatch, NodeDetailsDto, LightDetailsDto, LightPatch,
   MaterialDto, MaterialPatch, SceneObjectSummary, SelectionDto,
 } from '../protocol/generated';
 import { createEditorTransport } from '../transport/create_editor_transport';
 import type { EditorBackendState } from '../transport/editor_transport';
 
 export type ObjectDetailsStatus = 'idle' | 'loading' | 'ready' | 'stale' | 'error';
-export type InspectedObject = { type: 'instance'; instance_id: string } | { type: 'light'; light_id: string } | { type: 'environment' };
-export type InspectorDetails = { type: 'instance'; value: InstanceDetailsDto } | { type: 'light'; value: LightDetailsDto } | { type: 'environment'; value: EnvironmentDetailsDto };
+export type InspectedObject = { type: 'node'; node_id: string } | { type: 'light'; light_id: string } | { type: 'environment' };
+export type InspectorDetails = { type: 'node'; value: NodeDetailsDto } | { type: 'light'; value: LightDetailsDto } | { type: 'environment'; value: EnvironmentDetailsDto };
 
 interface EditorSessionState {
   backendState: EditorBackendState;
@@ -103,18 +103,18 @@ export function useEditorSession() {
     const sequence = ++detailsSequence.current;
     change({ detailsStatus: 'loading' });
     try {
-      const response = await query(target.type === 'instance'
-        ? { type: 'get_instance_details', instance_id: target.instance_id }
+      const response = await query(target.type === 'node'
+        ? { type: 'get_node_details', node_id: target.node_id }
         : target.type === 'light' ? { type: 'get_light_details', light_id: target.light_id } : { type: 'get_environment' });
       if (epoch.current !== inspection || sequence !== detailsSequence.current) return;
       let details: InspectorDetails;
-      if (response.type === 'instance_details') details = { type: 'instance', value: response.payload };
+      if (response.type === 'node_details') details = { type: 'node', value: response.payload };
       else if (response.type === 'light_details') details = { type: 'light', value: response.payload };
       else if (response.type === 'environment') details = { type: 'environment', value: response.payload };
       else throw new Error('Unexpected object details response');
       observeVersion(details.value.scene_version);
       change({ details, detailsStatus: 'ready' });
-      if (details.type === 'instance') {
+      if (details.type === 'node') {
         const bindings = details.value.materials;
         const binding = preferredSubmesh !== undefined ? bindings.find((item) => item.submesh_index === preferredSubmesh)
           : bindings.find((item) => item.material_id === current.current.materialId);
@@ -145,10 +145,19 @@ export function useEditorSession() {
   const acceptSelection = useCallback((selection: SelectionDto | null) => {
     if (JSON.stringify(selection) === JSON.stringify(current.current.selection)) return;
     change({ selection });
-    if (selection?.type === 'submesh') inspectObject({ type: 'instance', instance_id: selection.instance_id }, selection.submesh_index);
+    if (selection?.type === 'submesh') inspectObject({ type: 'node', node_id: selection.node_id }, selection.submesh_index);
+    else if (selection?.type === 'node') inspectObject({ type: 'node', node_id: selection.node_id });
     else if (selection?.type === 'light') inspectObject({ type: 'light', light_id: selection.light_id });
     else inspectObject(null);
   }, [change, inspectObject]);
+
+  const inspectFromTree = useCallback((target: InspectedObject) => {
+    inspectObject(target);
+    if (target.type === 'node') {
+      void request({ category: 'command', payload: { type: 'select_node', node_id: target.node_id } })
+        .catch((error) => change({ error: String(error) }));
+    }
+  }, [change, inspectObject, request]);
 
   const loadObjects = useCallback(async () => {
     const sequence = ++listSequence.current;
@@ -197,7 +206,7 @@ export function useEditorSession() {
   }, [change]);
 
   // 同一页面的 mutation 按用户提交顺序发送；回包只确认对应字段的 revision。
-  const commit = useCallback((command: EditorCommand) => {
+  const commit = useCallback((command: Exclude<EditorCommand, { type: 'select_node' }>) => {
     const inspection = epoch.current;
     const materialId = current.current.materialId;
     const materialInspection = materialEpoch.current;
@@ -302,7 +311,7 @@ export function useEditorSession() {
     };
   }, [acceptSelection, change, loadDetails, observeVersion, query, refresh, transport]);
 
-  return { state, refresh, inspectObject, selectMaterial, updateDraft, commitMaterial,
+  return { state, refresh, inspectObject: inspectFromTree, selectMaterial, updateDraft, commitMaterial,
     updateLightDraft, commitLight, updateEnvironmentDraft, commitEnvironment,
     materialDraft: state.material ? { ...state.material, ...state.materialDraft } : null,
   };

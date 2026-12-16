@@ -1,7 +1,9 @@
 use std::time::{Duration, Instant};
 
 use slotmap::{Key, KeyData};
-use truvis_asset::handle::{CoverageMode, MaterialAssetHandle, MaterialClass, MeshAssetHandle, TextureAssetHandle};
+use truvis_asset::handle::{
+    CoverageMode, LoadState, MaterialAssetHandle, MaterialClass, MeshAssetHandle, TextureAssetHandle,
+};
 use truvis_asset::material::MaterialData;
 use truvis_asset::material_texture::{TextureFilter, TextureSampler, TextureTransform, TextureWrap};
 use truvis_editor_bridge::{
@@ -9,18 +11,15 @@ use truvis_editor_bridge::{
     protocol::{
         AreaLightShapeDto, CoverageModeDto, DEFAULT_SCENE_PAGE_SIZE, EditorCommand, EditorError, EditorErrorCode,
         EditorNotification, EditorQuery, EditorRequest, EditorResponse, EnvironmentDetailsDto, EnvironmentLoadState,
-        InstanceDetailsDto, InstanceId, InstanceMaterialBindingDto, InstanceTransformDto, LightDetailsDto, LightId,
-        LightKindDto, LightParametersDto, MAX_SCENE_PAGE_SIZE, MaterialClassDto, MaterialDto, MaterialId,
-        MaterialPatch, MeshId, MeshSummaryDto, SceneObjectSummary, SceneObjectsPage, SceneVersion, SelectionDto,
-        TextureId, TextureMappingDto, TextureSlotDto,
+        LightDetailsDto, LightId, LightKindDto, LightParametersDto, MAX_SCENE_PAGE_SIZE, MaterialClassDto, MaterialDto,
+        MaterialId, MaterialPatch, MeshId, MeshSummaryDto, NodeDetailsDto, NodeId, NodeMaterialBindingDto,
+        NodeTransformDto, SceneObjectSummary, SceneObjectsPage, SceneVersion, SelectionDto, TextureId,
+        TextureMappingDto, TextureSlotDto,
     },
 };
+use truvis_render_runtime::asset_system::{AssetSource, AssetSystem};
 use truvis_renderer::{SceneSelection, SelectionChange};
-use truvis_render_runtime::asset_system::{AssetSource, AssetSystem, TextureState};
-use truvis_world::{
-    AreaLightShape, GameWorld, LightTarget, SceneEditError,
-    guid_new_type::MeshInstanceHandle,
-};
+use truvis_world::{AreaLightShape, GameWorld, LightTarget, SceneEditError, guid_new_type::NodeHandle};
 
 /// Editor 请求在单帧 update 中的处理预算。
 ///
@@ -60,7 +59,13 @@ impl EditorController {
     }
 
     /// 按单帧预算处理 Query / Command。
-    pub(crate) fn process_requests(&mut self, world: &mut GameWorld, assets: &mut AssetSystem, selection: Option<SceneSelection>) {
+    pub(crate) fn process_requests(
+        &mut self,
+        world: &mut GameWorld,
+        assets: &mut AssetSystem,
+        selection: Option<SceneSelection>,
+    ) -> Option<SelectionChange> {
+        let mut change = None;
         let started_at = Instant::now();
         for _ in 0..self.config.max_requests_per_frame {
             if started_at.elapsed() >= self.config.max_time_per_frame {
@@ -71,8 +76,9 @@ impl EditorController {
                 Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
                 Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => break,
             };
-            self.process_request(world, assets, selection, envelope);
+            self.process_request(world, assets, selection, envelope, &mut change);
         }
+        change
     }
 
     fn process_request(
@@ -81,11 +87,12 @@ impl EditorController {
         assets: &mut AssetSystem,
         selection: Option<SceneSelection>,
         envelope: EditorRequestEnvelope,
+        change: &mut Option<SelectionChange>,
     ) {
         let EditorRequestEnvelope { request, reply } = envelope;
         let (response, notification) = match request {
             EditorRequest::Query(query) => (WorldSceneAdapter::handle_query(world, assets, selection, query), None),
-            EditorRequest::Command(command) => WorldSceneAdapter::handle_command(world, assets, command),
+            EditorRequest::Command(command) => WorldSceneAdapter::handle_command(world, assets, command, change),
         };
 
         // WebView 可能已刷新、timeout 或进入 shutdown；reply receiver 消失不能回滚已经
@@ -178,10 +185,10 @@ impl WorldSceneAdapter {
             AssetSource::File { path } => path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             AssetSource::Embedded { image_index, .. } => format!("Embedded image {image_index}"),
         });
-        let load_state = record.map_or(EnvironmentLoadState::Unset, |record| match record.state {
-            TextureState::Loading => EnvironmentLoadState::Loading,
-            TextureState::Ready => EnvironmentLoadState::Ready,
-            TextureState::Failed => EnvironmentLoadState::Failed,
+        let load_state = record.map_or(EnvironmentLoadState::Unset, |record| match &record.load {
+            LoadState::Loading => EnvironmentLoadState::Loading,
+            LoadState::Ready(_) => EnvironmentLoadState::Ready,
+            LoadState::Failed(_) => EnvironmentLoadState::Failed,
         });
         EnvironmentDetailsDto {
             scene_version: SceneVersion::from_u64(Self::scene_version(world, assets)),
@@ -222,7 +229,7 @@ impl WorldSceneAdapter {
                 limit,
                 expected_scene_version,
             } => Self::scene_objects_page(world, assets, offset, limit, expected_scene_version),
-            EditorQuery::GetInstanceDetails { instance_id } => Self::instance_details(world, assets, instance_id),
+            EditorQuery::GetNodeDetails { node_id } => Self::node_details(world, assets, node_id),
             EditorQuery::GetMaterial { material_id } => match Self::decode_material_id(&material_id) {
                 Ok(handle) => match Self::material_dto(assets, handle) {
                     Some(material) => EditorResponse::Material(material),
@@ -237,9 +244,21 @@ impl WorldSceneAdapter {
         world: &mut GameWorld,
         assets: &mut AssetSystem,
         command: EditorCommand,
+        change: &mut Option<SelectionChange>,
     ) -> (EditorResponse, Option<EditorNotification>) {
         let previous_version = Self::scene_version(world, assets);
         match command {
+            EditorCommand::SelectNode { node_id } => {
+                let id = match Self::decode_node_id(&node_id) {
+                    Ok(id) => id,
+                    Err(error) => return (EditorResponse::Error(error), None),
+                };
+                if world.node(id).is_none() {
+                    return (Self::error(EditorErrorCode::StaleObject, "node no longer exists"), None);
+                }
+                *change = Some(SelectionChange::Node(id));
+                (EditorResponse::Selection(Some(SelectionDto::Node { node_id })), None)
+            }
             EditorCommand::UpdateLight { light_id, patch } => {
                 let target = match Self::decode_light_id(&light_id) {
                     Ok(target) => target,
@@ -274,45 +293,37 @@ impl WorldSceneAdapter {
             }
 
             EditorCommand::UpdateMaterial { material_id, patch } => {
-                let handle = match Self::decode_material_id(&material_id) {
-                    Ok(handle) => handle,
-                    Err(error) => return (EditorResponse::Error(error), None),
-                };
-                let Some(current) = assets.material_data(handle).cloned() else {
-                    return (Self::error(EditorErrorCode::StaleObject, "material ID is no longer valid"), None);
-                };
-                let updated = match Self::apply_material_patch(current, patch) {
-                    Ok(updated) => updated,
-                    Err(error) => return (EditorResponse::Error(error), None),
-                };
-                let previous_scene_version = Self::scene_version(world, assets);
-                if let Err(error) = assets.update_material(handle, updated) {
-                    return (
-                        Self::error(EditorErrorCode::InvalidRequest, format!("material update failed: {error}")),
-                        None,
-                    );
-                }
-
-                let current_scene_version = Self::scene_version(world, assets);
-                let scene_version = SceneVersion::from_u64(current_scene_version);
-                let Some(material) = Self::material_dto(assets, handle) else {
-                    return (Self::error(EditorErrorCode::Internal, "updated material disappeared"), None);
-                };
-                let notification = (current_scene_version != previous_scene_version)
-                    .then(|| EditorNotification::SceneVersionChanged(scene_version.clone()));
-                (
-                    EditorResponse::CommandApplied {
-                        scene_version: scene_version.clone(),
-                        material,
-                    },
-                    notification,
-                )
+                let response =
+                    Self::update_material(world, assets, &material_id, patch).unwrap_or_else(EditorResponse::Error);
+                (response, Self::version_notification(world, assets, previous_version))
             }
         }
     }
-}
 
-impl WorldSceneAdapter {
+    /// Editor 与自动化共用材质校验和写入，通知与选择仍由各自的协议入口管理。
+    pub(crate) fn update_material(
+        world: &GameWorld,
+        assets: &mut AssetSystem,
+        material_id: &MaterialId,
+        patch: MaterialPatch,
+    ) -> Result<EditorResponse, EditorError> {
+        let handle = Self::decode_material_id(material_id)?;
+        let current = assets
+            .material_data(handle)
+            .cloned()
+            .ok_or_else(|| EditorError::new(EditorErrorCode::StaleObject, "material ID is no longer valid"))?;
+        let updated = Self::apply_material_patch(current, patch)?;
+        assets.update_material(handle, updated).map_err(|error| {
+            EditorError::new(EditorErrorCode::InvalidRequest, format!("material update failed: {error}"))
+        })?;
+        let material = Self::material_dto(assets, handle)
+            .ok_or_else(|| EditorError::new(EditorErrorCode::Internal, "updated material disappeared"))?;
+        Ok(EditorResponse::CommandApplied {
+            scene_version: SceneVersion::from_u64(Self::scene_version(world, assets)),
+            material,
+        })
+    }
+
     fn version_notification(world: &GameWorld, assets: &AssetSystem, previous: u64) -> Option<EditorNotification> {
         let current = Self::scene_version(world, assets);
         (current != previous).then(|| EditorNotification::SceneVersionChanged(SceneVersion::from_u64(current)))
@@ -338,10 +349,18 @@ impl WorldSceneAdapter {
 
         let limit = if limit == 0 { DEFAULT_SCENE_PAGE_SIZE } else { limit.min(MAX_SCENE_PAGE_SIZE) } as usize;
         let offset = offset as usize;
-        let instances = world.instance_map().iter().map(|(handle, instance)| SceneObjectSummary::Instance {
-            instance_id: Self::encode_instance_id(handle),
-            name: instance.name.clone(),
-            material_count: instance.materials.len() as u32,
+        let mut pending: Vec<_> = world.roots().iter().rev().map(|&id| (id, 0)).collect();
+        let nodes = std::iter::from_fn(|| {
+            let (handle, depth) = pending.pop()?;
+            let node = world.node(handle).unwrap();
+            pending.extend(node.children.iter().rev().map(|&id| (id, depth + 1)));
+            Some(SceneObjectSummary::Node {
+                node_id: Self::encode_node_id(handle),
+                parent_id: node.parent.map(Self::encode_node_id),
+                depth,
+                name: node.name.clone(),
+                material_count: world.mesh_binding(handle).map_or(0, |mesh| mesh.materials.len() as u32),
+            })
         });
         let points = world.point_light_map().keys().enumerate().map(|(i, id)| SceneObjectSummary::Point {
             light_id: Self::light_identity(LightTarget::Point(id)).0,
@@ -355,11 +374,11 @@ impl WorldSceneAdapter {
             light_id: Self::light_identity(LightTarget::Area(id)).0,
             name: format!("Area Light {}", i + 1),
         });
-        let total = world.instance_map().len() +
-            world.point_light_map().len() +
-            world.spot_light_map().len() +
-            world.area_light_map().len() +
-            1;
+        let total = world.node_count()
+            + world.point_light_map().len()
+            + world.spot_light_map().len()
+            + world.area_light_map().len()
+            + 1;
         let environment = SceneObjectSummary::Environment {
             name: if world.sky_state().texture.is_some() {
                 "Environment / HDRI"
@@ -368,7 +387,7 @@ impl WorldSceneAdapter {
             }
             .into(),
         };
-        let objects = instances
+        let objects = nodes
             .chain(points)
             .chain(spots)
             .chain(areas)
@@ -386,28 +405,38 @@ impl WorldSceneAdapter {
         })
     }
 
-    /// 从一次 CPU scene 只读快照构造 Web inspector 的 owned instance 详情。
+    /// 从一次 CPU scene 只读快照构造 Web inspector 的 owned node 详情。
     ///
-    /// Instance 对 mesh/material 的引用完整性由 上层场景操作维护，GameWorld 校验绑定形状；
-    /// 因此 live instance 出现缺失依赖表示内部不变量已经破坏，而不是普通 stale query。
-    pub(crate) fn instance_details(world: &GameWorld, assets: &AssetSystem, instance_id: InstanceId) -> EditorResponse {
-        let handle = match Self::decode_instance_id(&instance_id) {
+    /// Node 对 mesh/material 的引用完整性由 上层场景操作维护，GameWorld 校验绑定形状；
+    /// 因此 live node 出现缺失依赖表示内部不变量已经破坏，而不是普通 stale query。
+    pub(crate) fn node_details(world: &GameWorld, assets: &AssetSystem, node_id: NodeId) -> EditorResponse {
+        let handle = match Self::decode_node_id(&node_id) {
             Ok(handle) => handle,
             Err(error) => return EditorResponse::Error(error),
         };
-        let Some(instance) = world.get_instance(handle) else {
-            return Self::error(EditorErrorCode::StaleObject, "instance ID is no longer valid");
+        let Some(node) = world.node(handle) else {
+            return Self::error(EditorErrorCode::StaleObject, "node ID is no longer valid");
         };
-        let Some(mesh_name) = assets.mesh_data(instance.mesh).map(|mesh| mesh.name.as_str()) else {
-            return Self::error(EditorErrorCode::Internal, "live instance references a missing mesh");
-        };
-
-        let mut materials = Vec::with_capacity(instance.materials.len());
-        for (submesh_index, material_handle) in instance.materials.iter().copied().enumerate() {
-            let Some(material) = assets.material_data(material_handle) else {
-                return Self::error(EditorErrorCode::Internal, "live instance references a missing material");
+        let binding = world.mesh_binding(handle);
+        let mesh = if let Some(binding) = binding {
+            let Some(data) = assets.mesh_data(binding.mesh) else {
+                return Self::error(EditorErrorCode::Internal, "node references a missing mesh");
             };
-            materials.push(InstanceMaterialBindingDto {
+            Some(MeshSummaryDto {
+                mesh_id: Self::encode_mesh_id(binding.mesh),
+                name: data.name.clone(),
+            })
+        } else {
+            None
+        };
+        let mut materials = Vec::new();
+        for (submesh_index, material_handle) in
+            binding.into_iter().flat_map(|b| b.materials.iter().copied()).enumerate()
+        {
+            let Some(material) = assets.material_data(material_handle) else {
+                return Self::error(EditorErrorCode::Internal, "live node references a missing material");
+            };
+            materials.push(NodeMaterialBindingDto {
                 submesh_index: submesh_index as u32,
                 material_id: Self::encode_material_id(material_handle),
                 name: material.name.clone(),
@@ -415,30 +444,32 @@ impl WorldSceneAdapter {
         }
 
         // World 负责分解和角度约定；适配器只复制投影，分解失败不影响 mesh/material 详情。
-        let transform = instance.transform_trs().ok().map(|trs| InstanceTransformDto {
-            location: trs.translation.to_array(),
-            rotation_degrees: trs.rotation_euler_degrees().to_array(),
-            scale: trs.scale.to_array(),
-        });
-        EditorResponse::InstanceDetails(InstanceDetailsDto {
+        let transform = truvis_world::components::transform::TransformTrs::try_from_matrix(node.world_transform)
+            .ok()
+            .map(|trs| NodeTransformDto {
+                location: trs.translation.to_array(),
+                rotation_degrees: trs.rotation_euler_degrees().to_array(),
+                scale: trs.scale.to_array(),
+            });
+        EditorResponse::NodeDetails(NodeDetailsDto {
             scene_version: SceneVersion::from_u64(Self::scene_version(world, assets)),
-            instance_id,
-            name: instance.name.clone(),
+            node_id,
+            name: node.name.clone(),
             transform,
-            mesh: MeshSummaryDto {
-                mesh_id: Self::encode_mesh_id(instance.mesh),
-                name: mesh_name.to_string(),
-            },
+            mesh,
             materials,
         })
     }
 
     fn selection_dto(world: &GameWorld, selection: Option<SceneSelection>) -> Option<SelectionDto> {
         match selection? {
+            SceneSelection::Node(id) => Some(SelectionDto::Node {
+                node_id: Self::encode_node_id(id),
+            }),
             SceneSelection::Submesh(selection) => {
-                let instance = world.get_instance(selection.instance)?;
-                let material = *instance.materials.get(selection.submesh_index as usize)?;
-                Some(Self::selection_dto_from_handles(selection.instance, selection.submesh_index, material))
+                let node = world.mesh_binding(selection.node)?;
+                let material = *node.materials.get(selection.submesh_index as usize)?;
+                Some(Self::selection_dto_from_handles(selection.node, selection.submesh_index, material))
             }
             SceneSelection::Light(target) => {
                 world.light_position(target)?;
@@ -623,8 +654,11 @@ impl EditorController {
 
     pub(crate) fn notify_selection_changed(&self, selection: Option<SelectionChange>) {
         let selection = selection.map(|change| match change {
+            SelectionChange::Node(id) => SelectionDto::Node {
+                node_id: WorldSceneAdapter::encode_node_id(id),
+            },
             SelectionChange::Submesh { selection, material } => {
-                WorldSceneAdapter::selection_dto_from_handles(selection.instance, selection.submesh_index, material)
+                WorldSceneAdapter::selection_dto_from_handles(selection.node, selection.submesh_index, material)
             }
             SelectionChange::Light(target) => WorldSceneAdapter::light_selection_dto(target),
         });
@@ -638,19 +672,19 @@ impl EditorController {
 
 impl WorldSceneAdapter {
     pub(crate) fn selection_dto_from_handles(
-        instance: MeshInstanceHandle,
+        node: NodeHandle,
         submesh_index: u32,
         material: MaterialAssetHandle,
     ) -> SelectionDto {
         SelectionDto::Submesh {
-            instance_id: Self::encode_instance_id(instance),
+            node_id: Self::encode_node_id(node),
             submesh_index,
             material_id: Self::encode_material_id(material),
         }
     }
 
-    fn encode_instance_id(handle: MeshInstanceHandle) -> InstanceId {
-        InstanceId::new(Self::encode_key("instance", handle))
+    pub(crate) fn encode_node_id(handle: NodeHandle) -> NodeId {
+        NodeId::new(Self::encode_key("node", handle))
     }
 
     fn encode_material_id(handle: MaterialAssetHandle) -> MaterialId {
@@ -673,8 +707,8 @@ impl WorldSceneAdapter {
         Self::decode_key("material", &id.0)
     }
 
-    pub(crate) fn decode_instance_id(id: &InstanceId) -> Result<MeshInstanceHandle, EditorError> {
-        Self::decode_key("instance", &id.0)
+    pub(crate) fn decode_node_id(id: &NodeId) -> Result<NodeHandle, EditorError> {
+        Self::decode_key("node", &id.0)
     }
 
     pub(crate) fn decode_key<K: Key>(expected_prefix: &str, value: &str) -> Result<K, EditorError> {

@@ -20,8 +20,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use truvis_editor_bridge::protocol::{
-    AutomationCommand, AutomationQuery, AutomationRequest, AutomationResponse, InstanceId, InstanceTransformDto,
-    MaterialId, MaterialPatch, SceneVersion,
+    AutomationCommand, AutomationQuery, AutomationRequest, AutomationResponse, MaterialId, MaterialPatch, NodeId,
+    NodeTransformDto, SceneVersion,
 };
 use truvis_editor_bridge::{AutomationFrontendEndpoint, RequestEnvelope};
 
@@ -128,8 +128,8 @@ struct SceneObjectsArgs {
     pub expected_scene_version: Option<String>,
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-struct InstanceArgs {
-    pub instance_id: String,
+struct NodeArgs {
+    pub node_id: String,
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct MaterialArgs {
@@ -137,7 +137,7 @@ struct MaterialArgs {
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct TransformArgs {
-    pub instance_id: String,
+    pub node_id: String,
     pub location: [f32; 3],
     pub rotation_degrees: [f32; 3],
     pub scale: [f32; 3],
@@ -188,13 +188,25 @@ struct TextureMappingArg {
     pub filter: u32,
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-struct ImportArgs {
+struct PrefabLoadArgs {
     pub path: String,
     pub expected_scene_version: Option<String>,
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-struct ImportStatusArgs {
-    pub import_id: String,
+struct PrefabStatusArgs {
+    pub prefab_id: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct InstantiatePrefabArgs {
+    prefab_id: String,
+    parent: Option<String>,
+    scene: Option<usize>,
+    subtree: Option<usize>,
+    translation: Option<[f32; 3]>,
+    rotation_degrees: Option<[f32; 3]>,
+    scale: Option<[f32; 3]>,
+    expected_scene_version: Option<String>,
 }
 
 impl McpServer {
@@ -313,15 +325,12 @@ impl McpServer {
         )
         .await
     }
-    #[tool(name = "truvis_get_instance_details", description = "Read one scene instance")]
-    async fn get_instance_details(
-        &self,
-        Parameters(args): Parameters<InstanceArgs>,
-    ) -> Result<CallToolResult, McpError> {
+    #[tool(name = "truvis_get_node_details", description = "Read one scene node")]
+    async fn get_node_details(&self, Parameters(args): Parameters<NodeArgs>) -> Result<CallToolResult, McpError> {
         self.result(
             self.client
-                .request(AutomationRequest::Query(AutomationQuery::GetInstanceDetails {
-                    instance_id: InstanceId::new(args.instance_id),
+                .request(AutomationRequest::Query(AutomationQuery::GetNodeDetails {
+                    node_id: NodeId::new(args.node_id),
                 }))
                 .await,
         )
@@ -340,14 +349,14 @@ impl McpServer {
     }
     #[tool(
         name = "truvis_update_transform",
-        description = "Update one instance transform in the CPU scene"
+        description = "Update one node transform in the CPU scene"
     )]
     async fn update_transform(&self, Parameters(args): Parameters<TransformArgs>) -> Result<CallToolResult, McpError> {
         self.result(
             self.client
                 .request(AutomationRequest::Command(AutomationCommand::UpdateTransform {
-                    instance_id: InstanceId::new(args.instance_id),
-                    transform: InstanceTransformDto {
+                    node_id: NodeId::new(args.node_id),
+                    transform: NodeTransformDto {
                         location: args.location,
                         rotation_degrees: args.rotation_degrees,
                         scale: args.scale,
@@ -383,13 +392,13 @@ impl McpServer {
         .await
     }
     #[tool(
-        name = "truvis_import_scene",
-        description = "Start a CPU scene import and return its opaque import ID"
+        name = "truvis_load_prefab",
+        description = "Load a CPU prefab without creating World nodes"
     )]
-    async fn import_scene(&self, Parameters(args): Parameters<ImportArgs>) -> Result<CallToolResult, McpError> {
+    async fn load_prefab(&self, Parameters(args): Parameters<PrefabLoadArgs>) -> Result<CallToolResult, McpError> {
         self.result(
             self.client
-                .request(AutomationRequest::Command(AutomationCommand::ImportScene {
+                .request(AutomationRequest::Command(AutomationCommand::LoadPrefab {
                     path: args.path,
                     expected_scene_version: Self::version(args.expected_scene_version)?,
                 }))
@@ -397,15 +406,45 @@ impl McpServer {
         )
         .await
     }
-    #[tool(name = "truvis_get_scene_import_status", description = "Read a scene import status")]
-    async fn get_scene_import_status(
+    #[tool(
+        name = "truvis_instantiate_prefab",
+        description = "Place a loaded prefab scene or subtree and return the new World roots"
+    )]
+    async fn instantiate_prefab(
         &self,
-        Parameters(args): Parameters<ImportStatusArgs>,
+        Parameters(args): Parameters<InstantiatePrefabArgs>,
     ) -> Result<CallToolResult, McpError> {
         self.result(
             self.client
-                .request(AutomationRequest::Query(AutomationQuery::GetSceneImportStatus {
-                    import_id: args.import_id,
+                .request(AutomationRequest::Command(AutomationCommand::InstantiatePrefab {
+                    prefab_id: args.prefab_id,
+                    parent: args.parent.map(NodeId::new),
+                    scene: args.scene,
+                    subtree: args.subtree,
+                    placement: Some(NodeTransformDto {
+                        location: args.translation.unwrap_or([0.0; 3]),
+                        rotation_degrees: args.rotation_degrees.unwrap_or([0.0; 3]),
+                        scale: args.scale.unwrap_or([1.0; 3]),
+                    }),
+                    expected_scene_version: Self::version(args.expected_scene_version)?,
+                }))
+                .await,
+        )
+        .await
+    }
+
+    #[tool(
+        name = "truvis_get_prefab_status",
+        description = "Read a prefab status, nodes and scenes"
+    )]
+    async fn get_prefab_status(
+        &self,
+        Parameters(args): Parameters<PrefabStatusArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.result(
+            self.client
+                .request(AutomationRequest::Query(AutomationQuery::GetPrefabStatus {
+                    prefab_id: args.prefab_id,
                 }))
                 .await,
         )
@@ -445,9 +484,9 @@ impl ServerHandler for McpServer {
     ) -> Result<ListResourceTemplatesResult, McpError> {
         Ok(ListResourceTemplatesResult::with_all_items(vec![
             ResourceTemplate::new("truvis://scene/objects/{offset}", "scene_objects"),
-            ResourceTemplate::new("truvis://scene/instances/{id}", "scene_instance"),
+            ResourceTemplate::new("truvis://scene/nodes/{id}", "scene_node"),
             ResourceTemplate::new("truvis://scene/materials/{id}", "scene_material"),
-            ResourceTemplate::new("truvis://scene/imports/{id}", "scene_import"),
+            ResourceTemplate::new("truvis://assets/prefabs/{id}", "prefab"),
         ]))
     }
 
@@ -466,17 +505,17 @@ impl ServerHandler for McpServer {
                 limit: 128,
                 expected_scene_version: None,
             }
-        } else if let Some(id) = request.uri.strip_prefix("truvis://scene/instances/") {
-            AutomationQuery::GetInstanceDetails {
-                instance_id: InstanceId::new(id),
+        } else if let Some(id) = request.uri.strip_prefix("truvis://scene/nodes/") {
+            AutomationQuery::GetNodeDetails {
+                node_id: NodeId::new(id),
             }
         } else if let Some(id) = request.uri.strip_prefix("truvis://scene/materials/") {
             AutomationQuery::GetMaterial {
                 material_id: MaterialId::new(id),
             }
-        } else if let Some(id) = request.uri.strip_prefix("truvis://scene/imports/") {
-            AutomationQuery::GetSceneImportStatus {
-                import_id: id.to_string(),
+        } else if let Some(id) = request.uri.strip_prefix("truvis://assets/prefabs/") {
+            AutomationQuery::GetPrefabStatus {
+                prefab_id: id.to_string(),
             }
         } else {
             return Err(McpError::resource_not_found(request.uri, None));

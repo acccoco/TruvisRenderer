@@ -11,7 +11,7 @@ use truvis_render_runtime::render_runtime::{
 use truvis_render_runtime::selection::WorldSubmeshSelection;
 use truvis_renderer_shader_binding::gpu::renderer::render_passes::realtime_rt::DLSS_MOTION_VECTOR_INVALID_VALUE;
 use truvis_utils::ConfigUtils;
-use truvis_world::{GameWorld, LightTarget, SceneEditError, guid_new_type::MeshInstanceHandle};
+use truvis_world::{GameWorld, LightTarget, SceneEditError, guid_new_type::NodeHandle};
 
 use renderer_dlss::{Dlss, DlssOptions, DlssSrMode};
 use renderer_imgui::{FrameStatsOverlayData, ImGuiSubsystem};
@@ -75,28 +75,29 @@ enum MainViewCommit {
 /// 拖动期间锁定 CPU 对象；gizmo 自身不认识 scene handle。
 #[derive(Clone, Copy)]
 enum GizmoTarget {
-    Instance(MeshInstanceHandle),
+    Node(NodeHandle),
     Light(LightTarget),
 }
 
 impl GizmoTarget {
     fn from_selection(selection: SceneSelection) -> Self {
         match selection {
-            SceneSelection::Submesh(value) => Self::Instance(value.instance),
+            SceneSelection::Submesh(value) => Self::Node(value.node),
+            SceneSelection::Node(node) => Self::Node(node),
             SceneSelection::Light(value) => Self::Light(value),
         }
     }
 
     fn transform(self, world: &GameWorld) -> Option<glam::Mat4> {
         match self {
-            Self::Instance(handle) => world.get_instance(handle).map(|instance| instance.transform),
+            Self::Node(handle) => world.node(handle).map(|node| node.world_transform),
             Self::Light(target) => world.light_position(target).map(glam::Mat4::from_translation),
         }
     }
 
     fn apply(self, world: &mut GameWorld, transform: glam::Mat4) -> Result<(), SceneEditError> {
         match self {
-            Self::Instance(handle) => world.update_instance_transform(handle, transform),
+            Self::Node(handle) => world.set_world_transform(handle, transform),
             Self::Light(target) => world.update_light_position(target, transform.w_axis.truncate()),
         }
     }
@@ -260,7 +261,8 @@ impl TruvisRenderer {
     fn selection_from_raycast_result(result: &Result<RayCastResult, String>) -> Option<WorldSubmeshSelection> {
         match result {
             Ok(RayCastResult::Hit(hit)) => Some(WorldSubmeshSelection {
-                instance: hit.instance,
+                node: hit.node,
+                mesh: hit.mesh,
                 submesh_index: hit.submesh_index,
             }),
             Ok(RayCastResult::Miss) | Err(_) => None,
@@ -272,6 +274,7 @@ impl TruvisRenderer {
         let selection = change.map(|change| match change {
             SelectionChange::Submesh { selection, .. } => SceneSelection::Submesh(selection),
             SelectionChange::Light(target) => SceneSelection::Light(target),
+            SelectionChange::Node(node) => SceneSelection::Node(node),
         });
         self.click_ray_cast_probe.clear_pending();
         if self.selection == selection {
@@ -373,7 +376,9 @@ impl Renderer for TruvisRenderer {
     fn update(&mut self, ctx: &mut RenderRuntimeUpdateCtx) {
         self.click_ray_cast_probe.update_time(ctx.frame_timing.delta_time_s());
         self.clear_stale_selection(ctx.world);
-        self.client.tick(ctx.world, ctx.assets, ctx.imports, self.selection);
+        if let Some(change) = self.client.tick(ctx.world, ctx.assets, ctx.imports, self.selection) {
+            self.commit_selection(Some(change));
+        }
         self.clear_stale_selection(ctx.world);
         let delta = std::time::Duration::from_secs_f32(ctx.frame_timing.delta_time_s());
         let viewport_size = glam::vec2(ctx.swapchain_extent.width as f32, ctx.swapchain_extent.height as f32);

@@ -26,7 +26,7 @@ app ──> renderer ──> engine
 4. [`帧执行与窗口生命周期.md`](design/帧执行与窗口生命周期.md)：启动、帧循环、resize、present 和关闭。
 5. [`线程与同步.md`](design/线程与同步.md)：线程 owner、消息边界和 GPU 同步。
 6. [`资源生命周期与显式销毁.md`](design/资源生命周期与显式销毁.md)：GPU/CPU 资源创建、重建、退役和销毁。
-7. [`场景以及 World 划分.md`](design/场景以及%20World%20划分.md)：CPU scene 到 GPU RenderWorld 的同步契约。
+7. [`场景以及 World 划分.md`](design/场景以及%20World%20划分.md)：模型导入、Prefab 放入、节点编辑、按绑定上传和 GPU 场景对账。
 8. [`RenderGraph 与帧内数据流.md`](design/RenderGraph%20与帧内数据流.md)：RenderGraph 资源访问、pass 顺序与提交。
 9. [`render-configuration-and-temporal-state.md`](design/render-configuration-and-temporal-state.md)：配置、派生 frame state 与 temporal history。
 10. [`realtime-raytracing-sampling.md`](design/realtime-raytracing-sampling.md)：Realtime RT、NEE、PDF/MIS 和 ReSTIR DI。
@@ -61,7 +61,7 @@ app ──> renderer ──> engine
 - Renderer 与 Subsystem 只通过当前 phase 的窄 Ctx 使用 Runtime 能力；App RenderThread Client 通过 `RendererClient` 在 init/update 借用场景、资产和导入入口。
 - 具体 Renderer 拥有 camera/input、overlay、selection 和渲染子系统，并显式决定 RenderGraph pass 顺序。
 - `SubsystemLifecycle` 只约束 init/resize/shutdown，controller 不实现该 trait。
-- `GameWorld` 持有 CPU scene，`AssetSystem` 持有共享资产，`RenderWorld` 持有 prepare 派生的 GPU scene。
+- `AssetImports` 把后台导入结果登记到共享 `AssetSystem`。`GameWorld` 只在放入时借用 Prefab，独立持有可编辑节点和绑定。`RenderWorld` 从节点派生 GPU scene。
 - Vulkan 对象只在 RenderThread 创建、使用和销毁。
 - 窗口 owner 只有在 RenderThread 完成 Renderer/Runtime/Vulkan 回收后才销毁 child HWND。
 - Shader owner 方向为 `engine <- renderer`，package manifest 是构建期 shader 依赖事实来源。

@@ -14,22 +14,14 @@ new_key_type! {
 
     /// 材质资产的长期身份。由资源 owner 解析成 shader 可见材质表中的 slot。
     pub struct MaterialAssetHandle;
-}
 
-new_key_type! {
-    /// 纹理加载任务身份。
-    ///
-    /// 该 handle 只用于把后台 texture load result 关联回 `AssetSystem`，
-    /// 不表示长期 texture identity、Vulkan image、image view、bindless descriptor
-    /// 或 shader 可见 binding。
+    /// CPU 模板身份，只在加载、查询和放入 World 时使用。
+    pub struct PrefabAssetHandle;
+
+    /// 仅用于把解码结果交还给发起请求的纹理记录。
     pub struct TextureLoadHandle;
-}
 
-new_key_type! {
-    /// scene / prefab 加载任务身份。
-    ///
-    /// 该 handle 只用于把后台 scene import result 关联回 `AssetSystem`，
-    /// 不是长期 scene database key，也不是 `GameWorld` 中的 live runtime instance handle。
+    /// 仅标识一次后台模型导入，由 `AssetImports` 关联到 Prefab。
     pub struct SceneLoadHandle;
 }
 
@@ -42,8 +34,7 @@ pub enum TextureColorSpace {
 
 /// 一次 texture CPU decode task 的输入描述。
 ///
-/// 这是一次性 loader 请求的参数，不是长期 identity key。同一路径是否复用为同一个
-/// `TextureAssetHandle` 由 `AssetSystem` 内部的 资产注册表 决定。
+/// `AssetSystem` 按来源和颜色空间查重，首次请求才派发解码。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextureLoadDesc {
     File { path: PathBuf, color_space: TextureColorSpace },
@@ -112,20 +103,15 @@ pub enum TexturePixels {
 
 /// 解码后的纹理 CPU 数据。
 ///
-/// 这是 asset 层传给渲染运行时 texture manager 的边界格式：像素已经位于 owned、
-/// 可共享的 CPU buffer，但还没有创建 image、image view 或 bindless descriptor。
-/// Vulkan format 只能由 `TexturePixels` 推导，调用方不能单独指定，因而不会出现
-/// pixel payload 与 GPU format 不一致的状态。
-///
-/// 当前纹理 bytes 只通过 `AssetLoadEvent::TextureLoaded` 短期交给 `AssetSystem`
-/// 和 render-side texture manager，`AssetLoadService` 本身不保存像素数据。
+/// `LoadResult::Texture` 只交付一次，`AssetSystem` 在 Ready 记录中保留像素。
+/// GPU 上传和天空分布构建共享这些数据。Vulkan format 从 `TexturePixels` 推导。
 #[derive(Debug, Clone)]
-pub struct TextureBytes {
+pub struct TextureData {
     pixels: TexturePixels,
     extent: vk::Extent3D,
 }
 
-impl TextureBytes {
+impl TextureData {
     /// 创建并校验 upload-ready texture payload。
     ///
     /// extent 必须是非空 2D image，`pixels` 严格包含 `width * height * 4` 个通道元素。校验集中在
@@ -225,7 +211,7 @@ pub struct SubmeshData {
     pub normals: Vec<glam::Vec3>,
     /// XYZW 保留切线方向和 bitangent handedness；零向量表示需要从所选 UV 重建。
     pub tangents: Vec<glam::Vec4>,
-    /// 每套 UV 都与 positions 等长，按 glTF TEXCOORD_n 索引；左上原点。
+    /// 唯一一套 UV，与 positions 等长，左上原点。
     pub tex_coords: Vec<glam::Vec2>,
     pub indices: Vec<u32>,
     pub name: String,
@@ -239,7 +225,9 @@ impl SubmeshData {
 
     /// 导入器允许有限的非单位法线和零法线，但不能用修复掩盖损坏的属性或拓扑。
     /// f64 计算覆盖有限 f32 的长度和叉积；零法线取首个相邻有效面的方向，保留索引与绕序。
-    pub(crate) fn normalize_imported_frame(&mut self) -> Result<(), String> {
+    /// Assimp 三角化后可能混入共线或重合的面。验证输入后原地压紧索引，
+    /// 仅剔除精确零面积面，保留细小三角形及原绕序。全部退化仍由末尾校验拒绝。
+    pub(crate) fn normalize_imported_frame(&mut self, discard_degenerate_faces: bool) -> Result<(), String> {
         self.validate_input(true)?;
         let repaired = self.normals.iter().filter(|n| !n.is_normalized()).count();
         for normal in &mut self.normals {
@@ -247,17 +235,31 @@ impl SubmeshData {
                 *normal = normal.as_dvec3().normalize().as_vec3();
             }
         }
-        for tri in self.indices.chunks_exact(3) {
-            let p = [tri[0], tri[1], tri[2]].map(|index| self.positions[index as usize].as_dvec3());
+        let (triangles, _) = self.indices.as_chunks_mut::<3>();
+        let mut valid = 0;
+        for index in 0..triangles.len() {
+            let tri = triangles[index];
+            let p = tri.map(|i| self.positions[i as usize].as_dvec3());
             let cross = (p[1] - p[0]).cross(p[2] - p[0]);
             if cross == glam::DVec3::ZERO {
+                if discard_degenerate_faces {
+                    continue;
+                }
                 return Err(format!("submesh '{}' contains a degenerate triangle", self.name));
             }
-            for &index in tri {
+            if valid != index {
+                triangles[valid] = tri;
+            }
+            valid += 1;
+            for index in tri {
                 if self.normals[index as usize] == glam::Vec3::ZERO {
                     self.normals[index as usize] = cross.normalize().as_vec3();
                 }
             }
+        }
+        if valid < triangles.len() {
+            log::warn!("submesh '{}': discarded {} zero-area triangles", self.name, triangles.len() - valid);
+            self.indices.truncate(valid * 3);
         }
         for tangent in &mut self.tangents {
             if tangent.w == 0.0 || tangent.truncate() == glam::Vec3::ZERO {
@@ -347,7 +349,7 @@ impl MeshData {
 ///
 /// `MaterialClass` 只表达命中表面后如何解释光学事件；alpha mask 可见性由
 /// `CoverageMode` 单独表达。它是 CPU scene、GPU material buffer、closest-hit
-/// 分类和 emissive light table 的共同语义来源，不直接决定 TLAS any-hit。
+/// 分类的共同语义来源，不直接决定 TLAS any-hit。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MaterialClass {
     /// 普通表面。是否 delta / rough 由 shader 根据 roughness 决定。
@@ -443,24 +445,8 @@ impl CoverageMode {
     }
 }
 
-/// 后台 Assimp task 产出的 owned material CPU 数据。
-///
-/// texture 仍以导入器返回的 source 表达，避免后台 task 直接修改 `GameWorld`。
-/// `AssetSystem` 在 asset sync 阶段解析相对路径、分配 `TextureAssetHandle`
-/// 并提交必要的 file 或 memory texture load task。
-#[derive(Debug, Clone, PartialEq)]
-pub struct RawMaterialData {
-    pub base_color: glam::Vec4,
-    pub metallic: f32,
-    pub roughness: f32,
-    pub class: MaterialClass,
-    pub coverage: CoverageMode,
-    pub textures: [Option<crate::material_texture::TextureSlot<RawTextureSource>>; crate::material_texture::TextureChannel::COUNT],
-    pub normal_scale: f32,
-    /// 独立于光学类别的发光因子；有发光贴图时按其 RGB 相乘。
-    pub emissive_factor: glam::Vec3,
-    pub name: String,
-}
+/// 导入阶段尚未解析图片身份，参数和校验与运行时材质共用。
+pub type RawMaterialData = crate::material::MaterialData<RawTextureSource>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RawTextureSource {
@@ -472,46 +458,18 @@ pub enum RawTextureSource {
     },
 }
 
-/// 后台 Assimp task 产出的 owned instance CPU 数据。
-///
-/// 仍使用导入源内的 mesh/material index，稍后由 `AssetSystem` 转换成稳定
-/// scene handle，避免把半成品 handle 分配逻辑放入 FFI copy 任务。
-#[derive(Debug, Clone, PartialEq)]
-pub struct RawSceneInstanceData {
-    pub mesh_index: u32,
-    pub material_indices: Vec<u32>,
-    pub transform: glam::Mat4,
-    pub name: String,
-}
-
-/// 后台 Assimp task 产出的 owned scene CPU 数据。
-///
-/// 这里不保存任何 C++ handle 或 raw pointer。Assimp / C++ scene 的生命周期
-/// 被限制在后台 task 内，`truvixx_scene_free` 已经在返回该结构前完成。
-#[derive(Debug, Clone, PartialEq)]
-pub struct RawSceneData {
-    pub source_path: PathBuf,
-    pub name: String,
-    pub meshes: Vec<MeshData>,
-    pub materials: Vec<RawMaterialData>,
-    pub instances: Vec<RawSceneInstanceData>,
-}
-
-/// asset 层的 CPU 加载状态机。
-///
-/// 对 loader 而言，`Ready` 只表示 CPU 侧数据已经通过 event 交付给上层。
-/// 纹理是否已经注册 bindless、mesh 是否已有 GPU buffer / BLAS、material 是否已有 GPU slot，
-/// 都由渲染运行时自己的 manager 再维护一层 ready 状态。
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum LoadStatus {
-    /// 初始状态，资源尚未请求加载。
-    Unloaded,
-    /// IO / CPU 阶段：后台线程正在读取文件、解码纹理或导入 model。
+/// 只表示 CPU 状态。失败保留首次错误，GPU 的发布与退役由 Store 独立管理。
+#[derive(Debug)]
+pub enum LoadState<T> {
     Loading,
-    /// CPU 完成状态：数据已经通过完成事件交付。
-    Ready,
-    /// 失败状态：文件不存在、格式错误、解码失败或导入器返回错误。
-    Failed,
+    Ready(T),
+    Failed(String),
+}
+
+impl<T> LoadState<T> {
+    pub fn data(&self) -> Option<&T> {
+        if let Self::Ready(data) = self { Some(data) } else { None }
+    }
 }
 
 #[cfg(test)]

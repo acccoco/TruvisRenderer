@@ -1,13 +1,13 @@
 use crate::handle::{CoverageMode, MaterialClass, TextureAssetHandle};
 use crate::material_texture::{TextureChannel, TextureSlot};
 
-/// 材质资产的权威 CPU 参数，以长期纹理 handle 表示各通道引用。
+/// 材质参数和通道布局。导入时引用图片来源，登记后只保存长期纹理句柄。
 ///
 /// `class` 是 CPU -> GPU 光学类别的权威来源；`coverage` 单独表达 alpha mask 可见性。
 /// `base_color.w` 只作为 `CoverageMode::AlphaMask` 的 alpha factor，与 diffuse 贴图 alpha
 /// 相乘后再和 cutoff 比较。
 #[derive(Debug, Clone, PartialEq)]
-pub struct MaterialData {
+pub struct MaterialData<T = TextureAssetHandle> {
     pub base_color: glam::Vec4,
     /// 金属混合权重，注册/编辑时必须在 [0,1] 内。
     pub metallic: f32,
@@ -16,7 +16,7 @@ pub struct MaterialData {
     pub class: MaterialClass,
     pub coverage: CoverageMode,
 
-    pub textures: [Option<TextureSlot<TextureAssetHandle>>; TextureChannel::COUNT],
+    pub textures: [Option<TextureSlot<T>>; TextureChannel::COUNT],
     pub normal_scale: f32,
     pub emissive_factor: glam::Vec3,
     pub name: String,
@@ -38,7 +38,7 @@ impl Default for MaterialData {
     }
 }
 
-impl MaterialData {
+impl<T> MaterialData<T> {
     /// 在任何 CPU edit 提交前校验，防止 NaN 破坏相等比较与跨帧版本对账。
     pub fn validate(&self) -> Result<(), String> {
         // 资产注册与编辑入口拒绝非法 BSDF 权重/概率；RGB 保留既有 HDR 范围，不依赖导入器或 UI 校验。

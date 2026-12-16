@@ -36,10 +36,10 @@ struct PushConstants
     uint sky_sampling_mode;
     /// app 层 sky radiance 倍率；只缩放采样后的 radiance，不改变 sky 资产或 importance PDF。
     float sky_brightness;
-    /// 非 0 表示 raygen 额外采样自发光三角形 NEE；关闭时保留 hit emission 旧路径。
-    uint emissive_nee_enabled;
-    /// 非 0 表示 raygen 额外采样 analytic light NEE；关闭时不影响 HDRI / emissive NEE。
+    /// 是否采样解析光源，关闭后仅采样 HDRI。
     uint analytic_nee_enabled;
+    /// 使 sample_jitter_px 按 8 字节对齐。
+    uint _padding_0;
     /// 离线管线自有的 primary ray sub-pixel jitter，单位为 pixel。
     /// 它不读取 runtime DLSS jitter，保证 reference 采样序列只由离线 sample index 决定。
     float2 sample_jitter_px;

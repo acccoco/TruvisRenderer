@@ -15,9 +15,9 @@ init/update 向业务层提供场景、资产与导入入口，prepare 生成 pa
 - 负责 CPU scene/assets 到 render-side GPU 表示的桥接，包括 texture upload、mesh upload、
   material slot、instance slot、GPU scene buffer、BLAS/TLAS 和 raster draw cache。
 - 在 `prepare` 完成后提供 runtime-owned 同步 raycast 服务，把 GPU hit 的 instance slot
-  与 submesh index 转回 CPU `MeshInstanceHandle` / `MeshAssetHandle` / `MaterialAssetHandle`。
+  与 submesh index 转回 CPU `NodeHandle` / `MeshAssetHandle` / `MaterialAssetHandle`。
 - 提供 `WorldSubmeshSelection` 与只读 selection raster view，把 Renderer 提供的 CPU
-  `MeshInstanceHandle + submesh_index` 解析到当前 prepare 快照中的 active raster draw；pending、stale
+  `NodeHandle + MeshAssetHandle + submesh_index` 解析到当前 prepare 快照中的 active raster draw；pending、stale
   或 submesh 越界选择只会跳过绘制，不向上层暴露 GPU slot。
 - 负责 surface/swapchain/present image wrapper、acquire/present semaphore 与窗口 resize 重建。
 - 不负责窗口事件循环、具体 Renderer/子系统编排、GUI RenderGraph 适配、Assimp 文件导入或具体 pass 逻辑。
@@ -36,9 +36,8 @@ mesh 与 texture/sky 队列都在 timeline 达标后释放 staging、scratch 和
 
 material 每个 FIF 拥有 device/staging buffer 对。资源由显式 destroy 在 GPU 安全点释放；Drop 只检查遗漏释放。
 
-material 注册先确认 slot 容量与诊断，再一起发布 prepared snapshot、source revision、
-slot 和变更通知；更新诊断成功后才替换 snapshot。一次对账中断时保留此前已发布的
-appearance/emissive 通知，下次成功返回时去重交付，避免 CPU revision 已推进却漏唤醒。
+材质注册即保留稳定 slot。`MaterialTable.waiting` 只补写当前引用中仍待发布的通道。
+更新影响画面的参数或补齐实际绑定时，推进单一 `render_revision`，由各 World 观察活跃材质。
 
 material 到期空 slot 在 begin_frame 的 GPU 安全点回收，早于 sync_scene 的新分配。
 更新或删除会撤销旧 payload 的待确认记录；每次 upload 重新建立当前 FIF 的确认集合，
@@ -54,7 +53,7 @@ semaphore 前须结束所有引用它的 graphics batches，Runtime 正常 destr
 
 普通 texture 与 fallback 共用 binding 安装路径。已发布 texture 按 FIF 延迟退役；store 关闭要求消费者停止使用。
 
-RtGeometry 生成 BLAS 输入时核对顶点/索引计数、完整三角形、当前 buffer 容量与地址范围/对齐；
+GpuGeometry 生成 BLAS 输入时核对顶点/索引计数、完整三角形、当前 buffer 容量与地址范围/对齐；
 maxVertex 先由数量减一再转换为 u32。CPU 索引值合法性仍由 SubmeshData::validate 保证，输入 buffer
 须先完成上传与 transfer-to-build 屏障；这些检查不替代 MeshUploadQueue 的提交和发布生命周期。
 
@@ -71,14 +70,9 @@ submit/wait 错误直接传播；pending command 阻止再次查询，不自动�
 查询入口在访问/扩容 GPU 资源前检查 ray 数不超过设备的单维派发上限，并拒绝方向长度
 平方非有限或过小的输入。合法非单位方向仍由 shader 归一化，t_min/t_max 语义保持不变。
 
-instance table 接管候选后保留到整批最终状态对账完成；查询、版本预检和诊断先于该身份
-的镜像变化。已经产生的下游变化标记保留到 RenderData 成功返回，打包中断不会吞掉通知。
-slot 回收诊断先于到期项转移，未到期项继续保留；这些局部约束不覆盖调用者后续 prepare 失败。
-
-RenderWorld 持有资源 owner 已交付的去重通知，asset sync 后续失败不丢弃先前结果。
-Runtime 在 bindless 准备成功后取走 CPU 候选，并在 RenderWorld 入口移交 table；
-table 返回后先登记 scene/TLAS/emissive 失效，再做 analytic 和 scene 上传。历史失效
-保留到 prepare submit 确认；这不提供失败 command 的重录或 device-lost 恢复。
+`RenderInstanceTable` 对账去重后的节点，先撤下旧绑定，再按最终状态更新或等待 Mesh 发布。
+换 Mesh 会退役旧 slot，新几何就绪前不沿用旧命中。结构、变换、材质绑定与 Any-Hit 需求分别标记。
+RenderWorld 在上传之前登记 scene、TLAS 与历史失效，上传提交成功才确认当前 FIF。
 
 Instance transform 采用版本驱动的 dirty 集合与每 FIF current/previous 版本对，仅复制变化矩阵。
 每个 FIF 的 SceneBuffers 拥有 scene root 和四组 device/stage buffer。
@@ -102,18 +96,15 @@ prepare 上传提交确认副本版本；Loop 在 Renderer 返回后调用 `fini
 确认均先校验整批身份/版本，再统一推进。scene pending revision 在 TLAS/root 录制成功
 后登记；这里不承担部分 command 的 reset 或未知提交的恢复。
 
-SceneTlas、analytic 和 emissive 表只在所有相关 GPU 使用结束后释放。
+SceneTlas 和 analytic 表只在所有相关 GPU 使用结束后释放。
 表扩容先创建完整候选再交接字段、回收旧 frame；新地址的完整上传需求保留至提交确认。
 
-emissive base map 必须与 geometry indirect 同序同长；Active 材质和 geometry metadata
-缺失属于契约错误。发光 submesh 的退化三角形也保留 record，primitive 编号连续；alias
-仅引用可采样 record，不能用 alias_count 代替 record_count 判界。
 每类 analytic 表从 512 初始容量按需扩容；完整 pair 先接管再回收旧资源，dirty 到提交
 确认才清除。上传只复制有效前缀，空类别以 binding count=0 表达，不访问预分配尾部。
 selection 与同步 raycast 只查询当前 prepare 快照，
 调用方必须使用当前帧上下文的 label；slot 反查表不提供旧 FIF 的历史查询。
 
-- `GameWorld` 保存实例、灯光和环境，用变更批次与 revision 驱动本 World 的 prepare。
+- `GameWorld` 保存层级和绑定、灯光和环境，用变更批次与 revision 驱动本 World 的 prepare。
   `AssetImports` 消费 `AssetLoadService` 结果，向 `AssetSystem` 登记资源。场景实例化由上层调用。
 
 - `GfxResourceRegistry` 承载 manager-owned GPU image/buffer/view 生命周期。
@@ -135,11 +126,11 @@ selection 与同步 raycast 只查询当前 prepare 快照，
   DLSS、ViewAccum 和具体 Renderer temporal state 不属于 Runtime。
 - runtime 内部拥有默认 120 FPS 软件上限、surface format、present mode 与 depth format 候选顺序；这些默认策略不放入
   foundation 公共配置契约。
-- `AssetSystem` 持有 mesh、texture 和 `MaterialTable`。texture transfer copy 与天空分布共用 Runtime 队列，
+- `AssetSystem` 持有 CPU Prefab、mesh、texture 和 `MaterialTable`。texture transfer copy 与天空分布共用 Runtime 队列，
   mesh 使用 graphics timeline 构建 BLAS。材质注册即分配稳定 slot，等待纹理时使用 null binding，
   已发布纹理的引用修改由上层提交。当前 FIF 的 dirty 材质行在 prepare 上传。
 - `RenderWorld` 持有 `RenderInstanceTable`、`MaterialSlotTable`、`AnalyticLightTable`、
-  `RenderEmissiveLightTable`、`GpuSkyStore`、TLAS 和 draw 数据。它直接查询 World 与资产，
+  `GpuSkyStore`、TLAS 和 draw 数据。它直接查询 World 与资产，
   接管 World 变更并主动观察等待中的 mesh 和活跃材质版本。
 - `GpuSkyStore` 保存默认 fallback、本 World 的 request generation 和 active/retired distribution。
   sky texture bytes 到达后异步构建最高 `4096x2048` 的 Alias 表，再通过共享 transfer timeline 上传。
@@ -219,7 +210,9 @@ selection 与同步 raycast 只查询当前 prepare 快照，
 
 ## Prepare 数据流
 
-- Runtime 在 update 入口应用加载完成；prepare 推进 AssetSystem 的 mesh 和纹理发布，并分发共享 transfer completion。
+- Runtime 在 update 消费一次后台结果，完成整包预检、子资产登记和引用贴图派发后发布 Prefab。模板加载与放入分离。
+- prepare 按所有节点绑定和天空请求提交上传。已发布和在途的资源复用，无新需求时也继续轮询完成、发布和退役。
+  已知的失败记录不重复提交，未就绪的通道使用空绑定。
 - 更新 bindless 后录制当前 FIF 的 MaterialTable dirty rows，再由 RenderWorld 准备场景表和 per-frame UBO。
   graphics submit 等待已发布 transfer 资源使用的 timeline，成功后确认对应 FIF 的上传。
 - `GpuSkyStore` 在 prepare 中直接对账 `SceneSkyState`，并在资源表提供 texture bytes 后通过
@@ -238,9 +231,9 @@ selection 与同步 raycast 只查询当前 prepare 快照，
   已登记材质的稳定 slot 直接写入当前 World 的 MaterialSlotTable。
 - `RenderInstanceTable` 在同一次 prepare 输出中同步生成 `GpuInstanceSlot -> CPU record`
   反查快照。raycast readback 只信任这个快照，避免查询阶段重新遍历 CPU scene。
-- `RenderWorld` 消费 `RenderData`、analytic light binding、environment binding 和 emissive binding，按当前 FIF 上传
+- `RenderWorld` 消费 `RenderData`、analytic light binding、environment binding，按当前 FIF 上传
   geometry、instance、indirect 和 scene root buffer，刷新 raster draw cache，并把 TLAS build / reuse / destroy 委托给内部
-  `SceneTlas`。TLAS 和 emissive table 是否重建由本次完整对账的实际结果决定。
+  `SceneTlas`。TLAS 是否重建由本次完整对账的实际结果决定。
 
 ## 同步与稳定性约束
 

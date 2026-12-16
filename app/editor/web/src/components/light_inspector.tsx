@@ -12,7 +12,7 @@ export function LightInspector({ details, status, draft, onDraft, onCommit }: {
       <span className={Object.keys(draft).length ? 'draft-state draft-state--dirty' : 'draft-state'}>
         {Object.keys(draft).length ? 'Local draft' : status === 'loading' ? 'Refreshing…' : 'World state'}</span></div>
     {details && parameters ? <div className="inspector-fields">
-      <div className="instance-detail-section"><h3>{parameters.kind} light</h3><code>{details.light_id}</code></div>
+      <div className="node-detail-section"><h3>{parameters.kind} light</h3><code>{details.light_id}</code></div>
       <VectorField label="Position" value={draft.position ?? details.position} onDraft={(position) => onDraft({ position })} onCommit={(position) => void onCommit({ position })} />
       <VectorField label="Emission (linear RGB)" axes={['R', 'G', 'B']} min={0} value={draft.radiance ?? details.radiance} onDraft={(radiance) => onDraft({ radiance })} onCommit={(radiance) => void onCommit({ radiance })} />
       {parameters.kind === 'spot' && <>
@@ -27,7 +27,7 @@ export function LightInspector({ details, status, draft, onDraft, onCommit }: {
           onDraft={(rotation_degrees) => onDraft({ rotation_degrees })} onCommit={(rotation_degrees) => void onCommit({ rotation_degrees })} />
         <NumberField label="Width" min={Number.MIN_VALUE} value={draft.width ?? parameters.shape.width} onDraft={(width) => onDraft({ width })} onCommit={(width) => void onCommit({ width })} />
         <NumberField label="Height" min={Number.MIN_VALUE} value={draft.height ?? parameters.shape.height} onDraft={(height) => onDraft({ height })} onCommit={(height) => void onCommit({ height })} />
-      </> : <p className="instance-detail-note">Shape cannot be represented as rotation and dimensions. Position and radiance remain editable.</p>)}
-    </div> : <p className="instance-detail-note">{status === 'loading' ? 'Loading light…' : 'Light details unavailable. Refresh to retry.'}</p>}
+      </> : <p className="node-detail-note">Shape cannot be represented as rotation and dimensions. Position and radiance remain editable.</p>)}
+    </div> : <p className="node-detail-note">{status === 'loading' ? 'Loading light…' : 'Light details unavailable. Refresh to retry.'}</p>}
   </section>;
 }

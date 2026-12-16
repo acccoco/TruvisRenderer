@@ -1,16 +1,18 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::protocol::{InstanceId, LightId, MaterialId, MeshId, SceneVersion};
+use crate::protocol::{LightId, MaterialId, MeshId, NodeId, SceneVersion};
 
 /// 场景混合列表；对象身份独立于显示名称与 GPU slot。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[ts(tag = "type", rename_all = "snake_case")]
 pub enum SceneObjectSummary {
-    Instance {
-        instance_id: InstanceId,
+    Node {
+        node_id: NodeId,
         name: String,
+        parent_id: Option<NodeId>,
+        depth: u32,
         material_count: u32,
     },
     Point {
@@ -30,7 +32,7 @@ pub enum SceneObjectSummary {
     },
 }
 
-/// Instance 详情中的 CPU scene mesh 引用。
+/// Node 详情中的 CPU scene mesh 引用。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct MeshSummaryDto {
     /// 当前 session 内的 mesh opaque identity，不表示 GPU geometry slot 或 BLAS identity。
@@ -40,10 +42,10 @@ pub struct MeshSummaryDto {
     pub name: String,
 }
 
-/// Instance 详情中的一条 submesh/material binding。
+/// Node 详情中的一条 submesh/material binding。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct InstanceMaterialBindingDto {
-    /// Instance-local submesh 顺序；同一索引同时选择 mesh geometry 和 material。
+pub struct NodeMaterialBindingDto {
+    /// Node-local submesh 顺序；同一索引同时选择 mesh geometry 和 material。
     pub submesh_index: u32,
 
     /// 当前 session 内的 material opaque identity。
@@ -55,7 +57,7 @@ pub struct InstanceMaterialBindingDto {
 
 /// World 空间的只读 TRS 投影，数学转换由 World 完成，不由协议或客户端执行。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-pub struct InstanceTransformDto {
+pub struct NodeTransformDto {
     /// 沿用项目世界单位，不做单位换算。
     pub location: [f32; 3],
 
@@ -66,29 +68,29 @@ pub struct InstanceTransformDto {
     pub scale: [f32; 3],
 }
 
-/// Web 右侧栏按需读取的完整 CPU scene instance 投影。
+/// Web 右侧栏按需读取的完整 CPU scene node 投影。
 ///
 /// DTO 在一次 Renderer update 查询中通过当前场景状态和资产数据构造，Web 只把它作为
 /// 可丢弃投影。TRS 不属于 shader ABI，也不表示 GPU scene 已经 ready。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-pub struct InstanceDetailsDto {
+pub struct NodeDetailsDto {
     /// 构造详情时对应的 CPU scene 全局版本。
     pub scene_version: SceneVersion,
 
     /// 当前 session 内用于重新查询和失效检测的 opaque identity。
-    pub instance_id: InstanceId,
+    pub node_id: NodeId,
 
-    /// `GameWorld` 持有的 instance 展示名称。
+    /// `GameWorld` 持有的 node 展示名称。
     pub name: String,
 
-    /// 无法可靠分解时为 null，其他 instance 信息仍正常返回。
-    pub transform: Option<InstanceTransformDto>,
+    /// 无法可靠分解时为 null，其他 node 信息仍正常返回。
+    pub transform: Option<NodeTransformDto>,
 
-    /// Instance 引用的唯一 CPU scene mesh。
-    pub mesh: MeshSummaryDto,
+    /// 空节点没有几何。
+    pub mesh: Option<MeshSummaryDto>,
 
     /// 按 `submesh_index` 排列的 material bindings。
-    pub materials: Vec<InstanceMaterialBindingDto>,
+    pub materials: Vec<NodeMaterialBindingDto>,
 }
 
 /// 单页场景对象查询结果。

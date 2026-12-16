@@ -16,7 +16,7 @@ use truvis_render_foundation::render_scene_view::{RenderSceneAccumSignature, Ren
 use truvis_shader_binding::gpu;
 use truvis_world::GameWorld;
 
-use crate::asset_system::{AssetSystem, MaterialRevisions};
+use crate::asset_system::AssetSystem;
 
 use crate::bindings::shader_binding_system::ShaderBindingSystem;
 use crate::render_world::analytic_light_table::{AnalyticLightBinding, AnalyticLightTable};
@@ -24,8 +24,6 @@ use crate::render_world::environment_binding::EnvironmentBinding;
 use crate::render_world::gpu_sky_store::GpuSkyStore;
 use crate::resources::gpu_asset_upload_queue::GpuAssetUploadQueue;
 use crate::render_world::render_data::RenderData;
-use crate::render_world::render_emissive_light_table::EmissiveLightBinding;
-use crate::render_world::render_emissive_light_table::RenderEmissiveLightTable;
 use crate::render_world::render_instance_table::RenderInstanceTable;
 use crate::render_world::scene_tlas::SceneTlas;
 use crate::resources::gfx_resource_registry::GfxResourceRegistry;
@@ -46,12 +44,11 @@ pub struct RenderWorld {
     /// 天空分布由该 World 的环境设置派生，HDRI 本身由 AssetSystem 持有。
     pub(crate) gpu_sky: GpuSkyStore,
     /// 只观察此 World 当前使用的材质投影，资源发布与 World 的推进互相独立。
-    material_revisions: SecondaryMap<MaterialAssetHandle, MaterialRevisions>,
+    observed_materials: SecondaryMap<MaterialAssetHandle, u64>,
     /// prepare 中断时继续保留，只有本次上传提交确认后才能释放该历史失效提示。
     pending_history_invalidated: bool,
     pub(super) render_instance_table: RenderInstanceTable,
     pub(super) analytic_light_table: AnalyticLightTable,
-    pub(super) render_emissive_light_table: RenderEmissiveLightTable,
     /// 每个 FIF frame label 独占一套 scene buffer，避免覆盖 GPU 仍在读取的数据。
     pub(super) scene_buffers: [SceneBuffers; FrameLabel::COUNT],
     /// TLAS 由独立 manager 持有，避免 acceleration structure 生命周期散在 scene buffer 里。
@@ -97,17 +94,15 @@ impl RenderWorld {
             shader_binding_system,
             current_frame_id,
         );
-        let render_emissive_light_table = RenderEmissiveLightTable::new(resource_ctx);
         let analytic_light_table = AnalyticLightTable::new(resource_ctx);
         let scene_buffers = FrameLabel::ALL.map(|label| SceneBuffers::new(resource_ctx, label));
 
         Self {
             gpu_sky,
-            material_revisions: SecondaryMap::new(),
+            observed_materials: SecondaryMap::new(),
             pending_history_invalidated: false,
             render_instance_table,
             analytic_light_table: analytic_light_table,
-            render_emissive_light_table: render_emissive_light_table,
             scene_buffers,
             scene_tlas: SceneTlas::new(),
             raster_draw_cache: FrameLabel::ALL.map(|_| Vec::new()),
@@ -132,7 +127,6 @@ impl RenderWorld {
     ) {
         // 调用方已确认所有场景 GPU 使用结束。
         self.analytic_light_table.destroy_mut(resource_ctx);
-        self.render_emissive_light_table.destroy_mut(resource_ctx);
         self.scene_tlas.destroy_mut(resource_ctx, device_ctx);
         for buffers in &mut self.scene_buffers {
             buffers.destroy_mut(resource_ctx, device_ctx);
@@ -181,7 +175,7 @@ impl RenderWorld {
     /// 准备 render pass 可见的 GPU scene。
     ///
     /// 该函数保持现有 prepare 顺序：sky binding、material buffer、instance ready gate、
-    /// emissive table、TLAS/scene root。它不修改 CPU scene，只读取 `GameWorld` 当前状态。
+    /// TLAS/scene root。它不修改 CPU scene，只读取 `GameWorld` 当前状态。
     pub(crate) fn prepare_render_data(
         &mut self,
         resource_ctx: GfxResourceCtx<'_>,
@@ -193,7 +187,7 @@ impl RenderWorld {
         frame_label: FrameLabel,
         scene: &GameWorld,
         assets: &AssetSystem,
-        instance_changes: indexmap::IndexSet<truvis_world::guid_new_type::MeshInstanceHandle>,
+        instance_changes: indexmap::IndexSet<truvis_world::guid_new_type::NodeHandle>,
     ) -> RenderWorldPrepareResult {
         // 接管 World 的变更批次，异常重入时表继续保有候选身份。
         self.render_instance_table.queue_changes(instance_changes);
@@ -209,35 +203,26 @@ impl RenderWorld {
             .iter()
             .flat_map(|instance| instance.material_handles.iter().copied())
             .collect();
-        self.material_revisions.retain(|handle, _| used_materials.contains(&handle));
+        self.observed_materials.retain(|handle, _| used_materials.contains(&handle));
         let mut material_appearance_changed = false;
-        let mut material_emissive_changed = false;
         for material in used_materials {
             let revision = assets.material_render_revision(material).expect("visible material must be registered");
-            if let Some(previous) = self.material_revisions.insert(material, revision) {
-                material_appearance_changed |= previous.appearance != revision.appearance;
-                material_emissive_changed |= previous.emissive != revision.emissive;
+            if let Some(previous) = self.observed_materials.insert(material, revision) {
+                material_appearance_changed |= previous != revision;
             }
         }
-        let scene_changed = instance_result.active_set_changed || instance_result.material_binding_changed;
+        let scene_changed = instance_result.structure_changed || instance_result.material_binding_changed;
         if scene_changed {
             self.scene_revision = self.scene_revision.saturating_add(1).max(1);
         }
-        let appearance_changed = instance_result.active_set_changed
+        let appearance_changed = instance_result.structure_changed
             || instance_result.transform_changed
             || instance_result.material_binding_changed
             || material_appearance_changed;
-        let emissive_changed = instance_result.active_set_changed
-            || instance_result.transform_changed
-            || instance_result.material_binding_changed
-            || material_emissive_changed;
         if appearance_changed {
             self.appearance_revision = self.appearance_revision.saturating_add(1).max(1);
         }
-        if emissive_changed {
-            self.render_emissive_light_table.mark_dirty();
-        }
-        if instance_result.active_set_changed
+        if instance_result.structure_changed
             || instance_result.transform_changed
             || instance_result.requires_any_hit_changed
         {
@@ -245,10 +230,8 @@ impl RenderWorld {
         }
 
         // 先把通知落实为各 owner 的持久失效状态，再执行可能失败的 GPU 准备工作。
-        self.pending_history_invalidated |= scene_changed
-            || material_appearance_changed
-            || material_emissive_changed
-            || self.last_light_revision != scene.light_revision();
+        self.pending_history_invalidated |=
+            scene_changed || material_appearance_changed || self.last_light_revision != scene.light_revision();
 
         self.analytic_light_table.sync_scene(scene);
         let analytic_light_binding =
@@ -256,14 +239,6 @@ impl RenderWorld {
         self.last_light_revision = scene.light_revision();
 
         let material_buffer_device_address = assets.material_buffer_device_address(frame_label);
-        let emissive_light_binding = self.render_emissive_light_table.update_and_upload(
-            resource_ctx,
-            cmd,
-            transfer_barrier_mask,
-            frame_label,
-            &scene_render_data,
-            assets,
-        );
         Self::upload_render_data(
             &mut self.scene_buffers,
             &mut self.render_instance_table,
@@ -282,7 +257,6 @@ impl RenderWorld {
             material_buffer_device_address,
             environment_binding,
             analytic_light_binding,
-            emissive_light_binding,
             self.scene_revision,
             self.appearance_revision,
         );
@@ -298,7 +272,6 @@ impl RenderWorld {
     pub(crate) fn commit_uploaded_frame(&mut self, frame_label: FrameLabel) {
         self.render_instance_table.commit_uploaded_frame(frame_label);
         self.analytic_light_table.commit_submitted_frame(frame_label);
-        self.render_emissive_light_table.commit_submitted_frame(frame_label);
         let index = *frame_label;
         if let Some(revision) = self.pending_scene_revisions[index].take() {
             self.uploaded_scene_revisions[index] = revision;
@@ -362,9 +335,11 @@ impl WorldSubmeshRasterView for RenderWorld {
         before_draw: &mut dyn FnMut(u32, u32),
     ) -> bool {
         let _span = tracy_client::span!("RenderWorld::draw_selected_submesh_raster");
-        let Some((instance_slot, submesh_idx)) =
-            self.render_instance_table.resolve_active_raster_submesh(selection.instance, selection.submesh_index)
-        else {
+        let Some((instance_slot, submesh_idx)) = self.render_instance_table.resolve_active_raster_submesh(
+            selection.node,
+            selection.mesh,
+            selection.submesh_index,
+        ) else {
             return false;
         };
 
@@ -399,7 +374,6 @@ impl RenderWorld {
         material_buffer_device_address: vk::DeviceAddress,
         environment_binding: EnvironmentBinding,
         analytic_light_binding: AnalyticLightBinding,
-        emissive_light_binding: EmissiveLightBinding,
         scene_revision: u64,
         appearance_revision: u64,
     ) {
@@ -443,7 +417,6 @@ impl RenderWorld {
             current_tlas_revision,
             environment_binding,
             analytic_light_binding,
-            emissive_light_binding,
             appearance_revision,
         );
         if scene_needs_upload {
@@ -463,7 +436,6 @@ impl RenderWorld {
         tlas_revision: u64,
         environment_binding: EnvironmentBinding,
         analytic_light_binding: AnalyticLightBinding,
-        emissive_light_binding: EmissiveLightBinding,
         appearance_revision: u64,
     ) {
         let frame_index = *frame_label;
@@ -479,13 +451,6 @@ impl RenderWorld {
             point_lights: analytic_light_binding.point_lights,
             spot_lights: analytic_light_binding.spot_lights,
             area_lights: analytic_light_binding.area_lights,
-            emissive_triangle_lights: emissive_light_binding.triangle_lights_device_address,
-            emissive_light_alias_table: emissive_light_binding.alias_table_device_address,
-            instance_emissive_triangle_base_map: emissive_light_binding.base_map_device_address,
-            emissive_light_count: emissive_light_binding.alias_count,
-            emissive_light_enabled: emissive_light_binding.enabled,
-            emissive_light_version: emissive_light_binding.version,
-            emissive_light_record_count: emissive_light_binding.record_count,
             point_light_count: analytic_light_binding.point_light_count,
             spot_light_count: analytic_light_binding.spot_light_count,
             area_light_count: analytic_light_binding.area_light_count,
@@ -514,7 +479,6 @@ impl RenderWorld {
         // 它只描述会让离线 reference 历史失效的语义版本，不暴露具体 GPU buffer 所有权。
         let accum_signature = RenderSceneAccumSignature {
             tlas_revision,
-            emissive_light_version: emissive_light_binding.version,
             analytic_light_version: analytic_light_binding.version,
             sky_distribution_version: environment_binding.sky.distribution_version,
             sky_revision: 0, // 同一次 prepare 随 CPU 环境投影填充。

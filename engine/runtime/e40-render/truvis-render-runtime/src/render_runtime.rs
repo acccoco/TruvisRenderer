@@ -147,7 +147,7 @@ impl RenderRuntime {
             gfx.resource_ctx(), gfx.device_ctx(), gfx.queue_ctx(), frame_timing.frame_id(),
         );
         let asset_upload_queue = GpuAssetUploadQueue::new(gfx.device_ctx(), gfx.queue_ctx());
-        let mut imports = AssetImports::new();
+        let mut imports = AssetImports::default();
         {
             let _span = tracy_client::span!("RenderRuntime::new/default_sky_texture");
             let texture = imports
@@ -621,6 +621,7 @@ impl RenderRuntime {
             self.gfx.queue_ctx(), &mut self.gfx_resource_registry, &mut self.asset_upload_queue,
         );
         self.assets.submit_uploads(
+            &self.world.game,
             self.gfx.resource_ctx(), self.gfx.device_ctx(), self.gfx.queue_ctx(),
             &mut self.gfx_resource_registry, &mut self.shader_binding_system, &mut self.asset_upload_queue,
         );

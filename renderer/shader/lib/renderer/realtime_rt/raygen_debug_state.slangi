@@ -18,8 +18,6 @@ struct RtDebugAccumulator
 {
     /// 累计 HDRI NEE 直接光照贡献。
     float3 nee_hdri_radiance;
-    /// 累计自发光三角形 NEE 直接光照贡献。
-    float3 nee_emissive_radiance;
     /// 累计 analytic light NEE 直接光照贡献。
     float3 nee_analytic_radiance;
     /// 累计命中 emissive surface 的贡献。
@@ -35,7 +33,6 @@ struct RtDebugAccumulator
     {
         RtDebugAccumulator state;
         state.nee_hdri_radiance = float3(0.0f);
-        state.nee_emissive_radiance = float3(0.0f);
         state.nee_analytic_radiance = float3(0.0f);
         state.emissive_radiance = float3(0.0f);
         state.hdri_radiance = float3(0.0f);
@@ -141,13 +138,6 @@ struct RtDebugAccumulator
     }
 
     [mutating]
-    void record_nee_emissive(uint depth, float3 contribution)
-    {
-        nee_emissive_radiance += contribution;
-        record_nee_bounce(depth, contribution);
-    }
-
-    [mutating]
     void record_nee_analytic(uint depth, float3 contribution)
     {
         nee_analytic_radiance += contribution;
@@ -197,10 +187,6 @@ struct RtDebugAccumulator
             return nee_bounce2_radiance;
         }
         if (channel == 9)
-        {
-            return nee_emissive_radiance;
-        }
-        if (channel == 12)
         {
             return nee_analytic_radiance;
         }

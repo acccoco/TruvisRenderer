@@ -5,9 +5,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use truvis_asset::handle::TextureBytes;
+use truvis_asset::handle::{TextureAssetHandle, TextureData};
 use truvis_shader_binding::gpu;
-use truvis_asset::handle::TextureAssetHandle;
 
 use crate::resources::gpu_asset_upload_queue::SkyDistributionBuild;
 
@@ -22,7 +21,7 @@ pub(crate) struct SkyDistributionBuildRequest
 {
     pub(crate) request_id: u64,
     pub(crate) texture: TextureAssetHandle,
-    pub(crate) texture_bytes: TextureBytes,
+    pub(crate) texture_bytes: TextureData,
 }
 
 /// worker 完成结果。
@@ -229,7 +228,7 @@ impl SkyDistributionBuilder
     /// 平均权重；仍以源 texel 立体角近似球面积分，不承诺精确积分双线性天空。
     /// 三行横向过滤缓存随扫描滚动，额外内存只与源宽度有关。
     fn accumulate_filtered_weights(
-        texture: &TextureBytes,
+        texture: &TextureData,
         width: u32,
         height: u32,
         weights: &mut [f64],
@@ -268,8 +267,7 @@ impl SkyDistributionBuilder
 
     /// U 环绕与 GPU LinearRepeatClamp 相同；V 钳制由调用方复用首末行实现。
     /// 滑动三个亮度值，避免对每个输出 texel 重复解码三个 RGB。
-    fn filter_luminance_row(texture: &TextureBytes, row: u32, output: &mut [f64])
-    {
+    fn filter_luminance_row(texture: &TextureData, row: u32, output: &mut [f64]) {
         let width = output.len();
         let base = row as usize * width;
         let first = Self::luminance(texture, base);
@@ -283,8 +281,7 @@ impl SkyDistributionBuilder
         }
     }
 
-    fn luminance(texture: &TextureBytes, index: usize) -> f64
-    {
+    fn luminance(texture: &TextureData, index: usize) -> f64 {
         let [r, g, b] = texture.linear_rgb(index);
         let luminance = 0.2126_f64 * r as f64 + 0.7152_f64 * g as f64 + 0.0722_f64 * b as f64;
         if luminance.is_finite() && luminance > 0.0 { luminance } else { 0.0 }

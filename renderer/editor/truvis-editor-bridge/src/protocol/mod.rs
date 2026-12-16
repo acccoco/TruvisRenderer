@@ -14,12 +14,12 @@ mod scene;
 mod selection;
 
 pub use automation::{
-    AutomationCommand, AutomationNotification, AutomationQuery, AutomationRequest, AutomationResponse,
-    SceneImportStatusDto, SceneSummaryDto,
+    AutomationCommand, AutomationNotification, AutomationQuery, AutomationRequest, AutomationResponse, PrefabNodeDto,
+    PrefabSceneDto, PrefabStatusDto, SceneSummaryDto,
 };
 pub use environment::{EnvironmentDetailsDto, EnvironmentLoadState, EnvironmentPatch};
 pub use error::{EditorError, EditorErrorCode};
-pub use ids::{InstanceId, MaterialId, MeshId, SceneVersion, TextureId};
+pub use ids::{MaterialId, MeshId, NodeId, SceneVersion, TextureId};
 pub use light::{AreaLightShapeDto, LightDetailsDto, LightId, LightKindDto, LightParametersDto, LightPatch};
 pub use material::{
     CoverageModeDto, MaterialClassDto, MaterialDto, MaterialPatch, TextureMappingDto, TextureMappingPatch,
@@ -27,8 +27,7 @@ pub use material::{
 };
 pub use message::{EditorCommand, EditorNotification, EditorQuery, EditorRequest, EditorResponse};
 pub use scene::{
-    InstanceDetailsDto, InstanceMaterialBindingDto, InstanceTransformDto, MeshSummaryDto, SceneObjectSummary,
-    SceneObjectsPage,
+    MeshSummaryDto, NodeDetailsDto, NodeMaterialBindingDto, NodeTransformDto, SceneObjectSummary, SceneObjectsPage,
 };
 pub use selection::SelectionDto;
 

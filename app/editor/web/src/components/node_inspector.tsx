@@ -1,25 +1,25 @@
 import { TransformValues } from './transform_values';
-import type { InstanceDetailsDto } from '../protocol/generated';
+import type { NodeDetailsDto } from '../protocol/generated';
 import type { ObjectDetailsStatus } from '../state/use_editor_session';
 
-interface InstanceInspectorProps {
+interface NodeInspectorProps {
   /** 当前 Web inspector focus 对应的 owned CPU scene 投影。 */
-  details: InstanceDetailsDto | null;
+  details: NodeDetailsDto | null;
 
-  /** 详情查询状态；它只描述 Web 投影，不表示 render-side instance GPU ready。 */
+  /** 详情查询状态；它只描述 Web 投影，不表示 render-side node GPU ready。 */
   status: ObjectDetailsStatus;
   materialId: string | null;
   onSelectMaterial(id: string): void;
 }
 
 /**
- * 当前 Web inspector focus 的只读 instance 信息面板。
+ * 当前 Web inspector focus 的只读 node 信息面板。
  *
  * 面板不拥有 scene selection，也不发送 World mutation。完整 opaque ID 始终保留用于
  * 重名消歧，名称只负责主展示；material 顺序显式显示 submesh index，避免页面建立
  * 另一套 binding 关系。
  */
-export function InstanceInspector({ details, status, materialId, onSelectMaterial }: InstanceInspectorProps) {
+export function NodeInspector({ details, status, materialId, onSelectMaterial }: NodeInspectorProps) {
   const statusLabel = status === 'loading' ? 'Refreshing…' : details ? 'World state' : 'No focus';
   const transformRows = details?.transform ? [
     { label: 'Location', values: details.transform.location, unit: '' },
@@ -28,23 +28,23 @@ export function InstanceInspector({ details, status, materialId, onSelectMateria
   ] : [];
 
   return (
-    <section className="panel instance-inspector" aria-labelledby="instance-inspector-title">
+    <section className="panel node-inspector" aria-labelledby="node-inspector-title">
       <div className="panel-heading">
-        <h2 id="instance-inspector-title">Instance Inspector</h2>
-        <span className={status === 'loading' ? 'instance-state instance-state--loading' : 'instance-state'}>
+        <h2 id="node-inspector-title">Node Inspector</h2>
+        <span className={status === 'loading' ? 'node-state node-state--loading' : 'node-state'}>
           <span className="status-dot" />
           {statusLabel}
         </span>
       </div>
 
       {details ? (
-        <div className="instance-details">
-          <section className="instance-detail-section">
+        <div className="node-details">
+          <section className="node-detail-section">
             <h3>{details.name}</h3>
-            <code title={details.instance_id}>{details.instance_id}</code>
+            <code title={details.node_id}>{details.node_id}</code>
           </section>
 
-          <section className="instance-detail-section">
+          <section className="node-detail-section">
             <h3>World Transform</h3>
             {details.transform ? (
               <dl className="transform-trs">
@@ -58,17 +58,17 @@ export function InstanceInspector({ details, status, materialId, onSelectMateria
                 ))}
               </dl>
             ) : (
-              <p className="instance-detail-note transform-unavailable">该变换无法完整表示为 TRS</p>
+              <p className="node-detail-note transform-unavailable">该变换无法完整表示为 TRS</p>
             )}
           </section>
 
-          <section className="instance-detail-section">
+          <section className="node-detail-section">
             <h3>Mesh</h3>
-            <strong>{details.mesh.name}</strong>
-            <code title={details.mesh.mesh_id}>{details.mesh.mesh_id}</code>
+            {details.mesh ? <><strong>{details.mesh.name}</strong>
+            <code title={details.mesh.mesh_id}>{details.mesh.mesh_id}</code></> : <span>No mesh</span>}
           </section>
 
-          <section className="instance-detail-section">
+          <section className="node-detail-section">
             <h3>Material Bindings</h3>
             {details.materials.length > 0 ? (
               <ol className="material-binding-list">
@@ -81,25 +81,25 @@ export function InstanceInspector({ details, status, materialId, onSelectMateria
                 ))}
               </ol>
             ) : (
-              <p className="instance-detail-note">No material bindings.</p>
+              <p className="node-detail-note">No material bindings.</p>
             )}
           </section>
         </div>
       ) : (
-        <InstanceInspectorEmptyState status={status} />
+        <NodeInspectorEmptyState status={status} />
       )}
     </section>
   );
 }
 
-function InstanceInspectorEmptyState({ status }: { status: ObjectDetailsStatus }) {
+function NodeInspectorEmptyState({ status }: { status: ObjectDetailsStatus }) {
   const content = status === 'loading'
-    ? ['Loading instance…', 'Reading the current CPU World projection.']
+    ? ['Loading node…', 'Reading the current CPU World projection.']
     : status === 'stale'
-      ? ['Instance no longer exists', 'Choose another instance from the scene list.']
+      ? ['Node no longer exists', 'Choose another node from the scene list.']
       : status === 'error'
-        ? ['Instance details unavailable', 'Review the status bar, then retry the selection.']
-        : ['No instance inspected', 'Choose an instance from the scene list or pick a surface in the viewport.'];
+        ? ['Node details unavailable', 'Review the status bar, then retry the selection.']
+        : ['No node inspected', 'Choose a node from the scene list or pick a surface in the viewport.'];
 
   return (
     <div className="selection-empty">

@@ -39,8 +39,9 @@ metadata，标准 `MCP-Protocol-Version` header 由 RMCP 校验。启用时若�
 设施。本地其他进程可以访问该 endpoint。协议版本只影响 MCP envelope 和生命周期，不影响 Automation
 wire DTO。
 
-第一阶段工具只操作 CPU scene：查询 summary、objects、instance、material，更新 transform/material，
-发起 scene import 和查询 import status。返回的 scene version 只表示 RenderThread 已接受的 CPU mutation，
+工具查询场景、层级节点和材质，修改节点变换或共享材质。`truvis_load_prefab` 返回模板 ID，
+`truvis_get_prefab_status` 和 `truvis://assets/prefabs/{prefab_id}` 可读取同一份节点与 scene 信息。
+`truvis_instantiate_prefab` 可选择 scene 或子树，并指定父节点和放入变换。返回的 scene version 只表示 RenderThread 已接受的 CPU mutation，
 不表示 asset ready、GPU visible 或最终像素完成。Renderer settings、capture 和 Lua 属于后续阶段。
 
 渲染侧职责见 [`renderer/truvis-renderer/README.md`](../../renderer/truvis-renderer/README.md)。

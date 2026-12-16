@@ -4,8 +4,9 @@ import type { LightId } from "./LightId";
 import type { LightPatch } from "./LightPatch";
 import type { MaterialId } from "./MaterialId";
 import type { MaterialPatch } from "./MaterialPatch";
+import type { NodeId } from "./NodeId";
 
 /**
  * 修改 CPU GameWorld 权威状态的 Editor 命令。
  */
-export type EditorCommand = { "type": "update_light", light_id: LightId, patch: LightPatch, } | { "type": "update_environment", patch: EnvironmentPatch, } | { "type": "update_material", material_id: MaterialId, patch: MaterialPatch, };
+export type EditorCommand = { "type": "select_node", node_id: NodeId, } | { "type": "update_light", light_id: LightId, patch: LightPatch, } | { "type": "update_environment", patch: EnvironmentPatch, } | { "type": "update_material", material_id: MaterialId, patch: MaterialPatch, };

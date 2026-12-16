@@ -1,18 +1,18 @@
-use std::collections::HashMap;
-use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 
 use slotmap::SlotMap;
 
 use truvis_asset::handle::{
-    MaterialAssetHandle, MeshAssetHandle, MeshData, TextureAssetHandle, TextureBytes, TextureColorSpace,
+    LoadState, MaterialAssetHandle, MeshAssetHandle, MeshData, PrefabAssetHandle, TextureAssetHandle, TextureColorSpace, TextureData,
 };
 use truvis_asset::material::MaterialData;
-
+use truvis_asset::prefab::{MeshBinding, PrefabData};
 use truvis_gfx::commands::barrier::GfxBarrierMask;
 use truvis_gfx::commands::command_buffer::GfxCommandBuffer;
 use truvis_gfx::gfx::{GfxDeviceCtx, GfxQueueCtx, GfxResourceCtx};
 use truvis_render_foundation::frame_label::FrameLabel;
+use truvis_world::GameWorld;
 
 use self::mesh_geometry::MeshRenderData;
 use crate::bindings::bindless_manager::BindlessSrvHandle;
@@ -22,7 +22,6 @@ use crate::resources::gpu_asset_upload_queue::{CompletedTextureUpload, GpuAssetU
 
 use self::gpu_mesh_store::GpuMeshStore;
 use self::gpu_texture_store::GpuTextureStore;
-pub(crate) use self::material_table::MaterialRevisions;
 use self::material_table::MaterialTable;
 
 mod gpu_mesh_store;
@@ -37,21 +36,29 @@ pub enum AssetSource {
     Embedded { scene_path: PathBuf, image_index: u32 },
 }
 
-/// CPU 纹理记录。`state` 表示 CPU loader 阶段，GPU ready 由 render-side owner 维护。
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct TextureRecord {
     pub source: AssetSource,
     pub color_space: TextureColorSpace,
-    pub state: TextureState,
-    pub data: Option<TextureBytes>,
-    pub error: Option<String>,
+    pub load: LoadState<TextureData>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TextureState {
-    Loading,
-    Ready,
-    Failed,
+/// 当前两个 reader 都没有额外导入选项，规范化路径就是完整的模型来源键。
+pub struct PrefabRecord {
+    pub source: PathBuf,
+    pub load: LoadState<PrefabData>,
+}
+
+/// 仅供定位来源，不延长模板寿命。程序化资产没有模型来源。
+#[derive(Clone, Copy, Debug)]
+pub struct ModelPart {
+    pub prefab: PrefabAssetHandle,
+    pub index: usize,
+}
+
+struct MeshRecord {
+    source: Option<ModelPart>,
+    data: MeshData,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -63,8 +70,10 @@ struct TextureKey {
 /// Runtime 持有的共享资产。Scene 和导入任务分别由 World 与导入协调持有。
 pub struct AssetSystem {
     textures: SlotMap<TextureAssetHandle, TextureRecord>,
-    texture_by_key: HashMap<TextureKey, TextureAssetHandle>,
-    meshes: SlotMap<MeshAssetHandle, MeshData>,
+    texture_by_source: HashMap<TextureKey, TextureAssetHandle>,
+    prefabs: SlotMap<PrefabAssetHandle, PrefabRecord>,
+    prefab_by_source: HashMap<PathBuf, PrefabAssetHandle>,
+    meshes: SlotMap<MeshAssetHandle, MeshRecord>,
     materials: MaterialTable,
     revision: u64,
 
@@ -82,7 +91,9 @@ impl AssetSystem {
     ) -> Self {
         Self {
             textures: SlotMap::with_key(),
-            texture_by_key: HashMap::new(),
+            texture_by_source: HashMap::new(),
+            prefabs: SlotMap::with_key(),
+            prefab_by_source: HashMap::new(),
             meshes: SlotMap::with_key(),
             materials: MaterialTable::new(resource_ctx, frame_id),
             revision: 0,
@@ -100,6 +111,7 @@ impl AssetSystem {
     /// Mesh 使用 graphics timeline，纹理 copy 由 Runtime 的共享 transfer queue 推进。
     pub(crate) fn submit_uploads(
         &mut self,
+        world: &GameWorld,
         resource_ctx: GfxResourceCtx<'_>,
         device_ctx: GfxDeviceCtx<'_>,
         queue_ctx: GfxQueueCtx<'_>,
@@ -109,8 +121,24 @@ impl AssetSystem {
     ) {
         self.gpu_textures.remove_stale_textures(&self.textures, registry, bindings);
         self.gpu_meshes.remove_stale_meshes(&self.meshes);
-        self.gpu_textures.submit_uploads(&self.textures, resource_ctx, device_ctx, queue_ctx, queue);
-        self.gpu_meshes.sync_scene(&self.meshes, resource_ctx, device_ctx, queue_ctx);
+        // 包括尚未激活的几何。材质修改和纹理晚到都读取当帧的最终引用。
+        let mut texture = |handle| {
+            self.gpu_textures.submit_texture(handle, &self.textures, resource_ctx, device_ctx, queue_ctx, queue)
+        };
+        for (_, binding) in world.mesh_instances() {
+            let mesh = &self.meshes[binding.mesh].data;
+            self.gpu_meshes.submit_mesh(binding.mesh, mesh, resource_ctx, device_ctx, queue_ctx);
+            for &id in &binding.materials {
+                let data = self.materials.data(id).expect("stale material binding");
+                for slot in data.textures.iter().flatten() {
+                    texture(slot.texture);
+                }
+            }
+        }
+        if let Some(handle) = world.sky_state().texture {
+            texture(handle);
+        }
+        self.gpu_meshes.poll(&self.meshes, resource_ctx, device_ctx);
     }
 
     pub(crate) fn publish_textures(
@@ -167,7 +195,7 @@ impl AssetSystem {
         self.materials.binding(handle)
     }
 
-    pub(crate) fn material_render_revision(&self, handle: MaterialAssetHandle) -> Option<MaterialRevisions> {
+    pub(crate) fn material_render_revision(&self, handle: MaterialAssetHandle) -> Option<u64> {
         self.materials.revision(handle)
     }
 
@@ -197,70 +225,94 @@ impl AssetSystem {
         self.textures.get(handle)
     }
 
-    pub(crate) fn contains_texture(&self, handle: TextureAssetHandle) -> bool {
-        self.textures.contains_key(handle)
+    pub(crate) fn texture_data(&self, handle: TextureAssetHandle) -> Option<&TextureData> {
+        self.textures.get(handle)?.load.data()
     }
 
-    pub(crate) fn texture_data(&self, handle: TextureAssetHandle) -> Option<&TextureBytes> {
-        self.textures.get(handle)?.data.as_ref()
+    pub fn prefab(&self, handle: PrefabAssetHandle) -> Option<&PrefabRecord> {
+        self.prefabs.get(handle)
     }
 
-    pub(crate) fn find_texture(
-        &self,
-        source: &AssetSource,
-        color_space: TextureColorSpace,
-    ) -> Option<TextureAssetHandle> {
-        self.texture_by_key
-            .get(&TextureKey {
-                source: source.clone(),
-                color_space,
-            })
-            .copied()
+    pub(crate) fn begin_prefab_load(&mut self, path: &Path) -> Result<(PrefabAssetHandle, bool), String> {
+        if let Some(&id) = self.prefab_by_source.get(path) {
+            if let LoadState::Failed(error) = &self.prefabs[id].load {
+                return Err(error.clone());
+            }
+            return Ok((id, false));
+        }
+        let id = self.prefabs.insert(PrefabRecord {
+            source: path.to_owned(),
+            load: LoadState::Loading,
+        });
+        self.prefab_by_source.insert(path.to_owned(), id);
+        self.revision = self.revision.saturating_add(1);
+        Ok((id, true))
     }
 
+    pub(crate) fn finish_prefab_load(&mut self, id: PrefabAssetHandle, result: Result<PrefabData, String>) {
+        let record = &mut self.prefabs[id];
+        assert!(matches!(record.load, LoadState::Loading));
+        record.load = match result {
+            Ok(data) => LoadState::Ready(data),
+            Err(error) => {
+                log::error!("Failed to load prefab {:?}: {error}", record.source);
+                LoadState::Failed(error)
+            }
+        };
+    }
+
+    /// 模型引用也需要失败纹理的稳定身份。只有显式加载接口把已有错误返回调用方。
     pub(crate) fn begin_texture_load(
         &mut self,
         source: AssetSource,
         color_space: TextureColorSpace,
-    ) -> TextureAssetHandle {
-        let key = TextureKey {
-            source: source.clone(),
+    ) -> (TextureAssetHandle, bool) {
+        let key = TextureKey { source, color_space };
+        if let Some(&id) = self.texture_by_source.get(&key) {
+            return (id, false);
+        }
+        let id = self.textures.insert(TextureRecord {
+            source: key.source.clone(),
             color_space,
-        };
-        let record = TextureRecord {
-            source,
-            color_space,
-            state: TextureState::Loading,
-            data: None,
-            error: None,
-        };
-        let handle = match self.texture_by_key.get(&key).copied() {
-            Some(handle) => {
-                self.textures[handle] = record;
-                handle
-            }
-            None => {
-                let handle = self.textures.insert(record);
-                self.texture_by_key.insert(key, handle);
-                handle
-            }
-        };
+            load: LoadState::Loading,
+        });
+        self.texture_by_source.insert(key, id);
         self.revision = self.revision.saturating_add(1);
-        handle
+        (id, true)
     }
 
-    pub(crate) fn mark_texture_loaded(&mut self, handle: TextureAssetHandle, data: TextureBytes) {
-        let record = &mut self.textures[handle];
-        record.state = TextureState::Ready;
-        record.data = Some(data);
-        record.error = None;
+    pub(crate) fn finish_texture_load(&mut self, id: TextureAssetHandle, result: Result<TextureData, String>) {
+        let Some(record) = self.textures.get_mut(id) else {
+            log::warn!("Discarding stale texture result {id:?}");
+            return;
+        };
+        assert!(matches!(record.load, LoadState::Loading));
+        record.load = match result {
+            Ok(data) => LoadState::Ready(data),
+            Err(error) => {
+                log::error!("Failed to load texture {:?}: {error}", record.source);
+                LoadState::Failed(error)
+            }
+        };
     }
 
-    pub(crate) fn mark_texture_failed(&mut self, handle: TextureAssetHandle, error: String) {
-        let record = &mut self.textures[handle];
-        record.state = TextureState::Failed;
-        record.data = None;
-        record.error = Some(error);
+    pub fn validate_binding(&self, binding: &MeshBinding) -> Result<(), String> {
+        let mesh = self.mesh_data(binding.mesh).ok_or("stale mesh handle")?;
+        if binding.materials.len() != mesh.submesh_count() {
+            return Err(format!("material count mismatch for mesh {}", mesh.name));
+        }
+        if binding.materials.iter().any(|&h| self.material_data(h).is_none()) {
+            return Err("stale material handle".into());
+        }
+        Ok(())
+    }
+
+    pub fn mesh_source(&self, handle: MeshAssetHandle) -> Option<ModelPart> {
+        self.meshes.get(handle)?.source
+    }
+
+    pub fn material_source(&self, handle: MaterialAssetHandle) -> Option<ModelPart> {
+        self.materials.source(handle)
     }
 
     pub fn mesh_handles(&self) -> impl Iterator<Item = MeshAssetHandle> + '_ {
@@ -268,17 +320,17 @@ impl AssetSystem {
     }
 
     pub fn mesh_data(&self, handle: MeshAssetHandle) -> Option<&MeshData> {
-        self.meshes.get(handle)
+        self.meshes.get(handle).map(|record| &record.data)
     }
 
     pub fn register_mesh(&mut self, data: MeshData) -> anyhow::Result<MeshAssetHandle> {
         data.validate().map_err(anyhow::Error::msg)?;
-        Ok(self.insert_validated_mesh(data))
+        Ok(self.insert_validated_mesh(data, None))
     }
 
     /// 批量导入先校验整批输入，随后复用这一登记路径。
-    pub(crate) fn insert_validated_mesh(&mut self, data: MeshData) -> MeshAssetHandle {
-        let handle = self.meshes.insert(data);
+    pub(crate) fn insert_validated_mesh(&mut self, data: MeshData, source: Option<ModelPart>) -> MeshAssetHandle {
+        let handle = self.meshes.insert(MeshRecord { source, data });
         self.revision = self.revision.saturating_add(1);
         handle
     }
@@ -292,7 +344,16 @@ impl AssetSystem {
     }
 
     pub fn register_material(&mut self, data: MaterialData) -> anyhow::Result<MaterialAssetHandle> {
-        let handle = self.materials.register(data, &self.textures, &self.gpu_textures)?;
+        data.validate().map_err(anyhow::Error::msg)?;
+        self.insert_validated_material(data, None)
+    }
+
+    pub(crate) fn insert_validated_material(
+        &mut self,
+        data: MaterialData,
+        source: Option<ModelPart>,
+    ) -> anyhow::Result<MaterialAssetHandle> {
+        let handle = self.materials.register(data, source, &self.textures, &self.gpu_textures)?;
         self.revision = self.revision.saturating_add(1);
         Ok(handle)
     }
@@ -323,7 +384,7 @@ impl AssetSystem {
         let Some(record) = self.textures.remove(handle) else {
             return false;
         };
-        self.texture_by_key.remove(&TextureKey {
+        self.texture_by_source.remove(&TextureKey {
             source: record.source,
             color_space: record.color_space,
         });

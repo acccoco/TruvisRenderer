@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::protocol::{
-    EditorError, EnvironmentDetailsDto, EnvironmentPatch, InstanceDetailsDto, InstanceId, LightDetailsDto, LightId,
-    LightPatch, MaterialDto, MaterialId, MaterialPatch, SceneObjectsPage, SceneVersion, SelectionDto,
+    EditorError, EnvironmentDetailsDto, EnvironmentPatch, LightDetailsDto, LightId, LightPatch, MaterialDto,
+    MaterialId, MaterialPatch, NodeDetailsDto, NodeId, SceneObjectsPage, SceneVersion, SelectionDto,
 };
 
 /// 不修改 GameWorld 的 Editor 查询。
@@ -22,8 +22,8 @@ pub enum EditorQuery {
         limit: u16,
         expected_scene_version: Option<SceneVersion>,
     },
-    GetInstanceDetails {
-        instance_id: InstanceId,
+    GetNodeDetails {
+        node_id: NodeId,
     },
     GetMaterial {
         material_id: MaterialId,
@@ -35,6 +35,9 @@ pub enum EditorQuery {
 #[serde(tag = "type", rename_all = "snake_case")]
 #[ts(tag = "type", rename_all = "snake_case")]
 pub enum EditorCommand {
+    SelectNode {
+        node_id: NodeId,
+    },
     UpdateLight {
         light_id: LightId,
         patch: LightPatch,
@@ -69,7 +72,7 @@ pub enum EditorResponse {
     LightApplied(LightDetailsDto),
     EnvironmentApplied(EnvironmentDetailsDto),
     SceneObjects(SceneObjectsPage),
-    InstanceDetails(InstanceDetailsDto),
+    NodeDetails(NodeDetailsDto),
     Material(MaterialDto),
     CommandApplied {
         scene_version: SceneVersion,

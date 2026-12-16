@@ -1,46 +1,11 @@
 use crossbeam_channel::{Receiver, Sender};
 use crossbeam_utils::sync::WaitGroup;
 
-use crate::gltf_scene_loader::load_gltf_scene_task;
-use crate::handle::{RawSceneData, SceneLoadDesc, SceneLoadHandle, TextureBytes, TextureLoadDesc, TextureLoadHandle};
+use crate::asset_load_service::LoadResult;
+use crate::gltf_scene_loader::GltfSceneReader;
+use crate::handle::{SceneLoadDesc, SceneLoadHandle, TextureLoadDesc, TextureLoadHandle};
 use crate::texture_loader::load_texture_task;
-use crate::truvixx_scene_loader::load_scene_task;
-
-/// 纹理加载请求。
-///
-/// 请求由 `AssetLoadService::request_texture` 构造。后台任务只使用 desc 读取 CPU 数据、
-/// 使用 handle 回传结果，
-/// 不直接访问 hub 状态表。
-pub(crate) struct TextureLoadRequest {
-    pub desc: TextureLoadDesc,
-    pub handle: TextureLoadHandle,
-}
-
-/// scene / prefab 导入请求。
-///
-/// path 是导入源。后台任务只负责读取和复制 CPU 数据，raw index 到 scene handle 的
-/// 映射由 `AssetSystem` 在 asset sync 阶段完成。
-pub(crate) struct SceneLoadRequest {
-    pub desc: SceneLoadDesc,
-    pub handle: SceneLoadHandle,
-}
-
-/// 后台任务回传给 `AssetLoadService::update()` 的 CPU 加载结果。
-///
-/// 结果中只携带 owned Rust 数据或错误文本，不携带 C++ scene handle、raw pointer
-/// 或任何 GPU 资源。
-pub(crate) enum LoadResult {
-    TextureSuccess {
-        handle: TextureLoadHandle,
-        data: TextureBytes,
-    },
-    TextureFailure(TextureLoadHandle, String),
-    SceneSuccess {
-        handle: SceneLoadHandle,
-        data: RawSceneData,
-    },
-    SceneFailure(SceneLoadHandle, String),
-}
+use crate::truvixx_scene_loader::TruvixxSceneReader;
 
 /// 负责管理 asset 后台 IO、纹理解码和 scene 导入任务。
 ///
@@ -80,38 +45,33 @@ impl AssetLoadWorker {
         }
     }
 
-    /// 排队一个纹理加载任务。
-    ///
-    /// 任务在 Rayon worker 上执行文件读取和 image 解码。完成后只发送 `LoadResult`，
-    /// 不修改 `AssetLoadService`，也不创建任何 Vulkan 对象。
-    pub(crate) fn request_load_texture(&self, req: TextureLoadRequest) {
-        let result_sender = self.result_sender.clone();
-        let wg_task = self.wait_group.as_ref().expect("AssetLoadWorker used after drop").clone();
-        let handle = req.handle;
+    pub(crate) fn request_load_texture(&self, handle: TextureLoadHandle, desc: TextureLoadDesc) {
+        let sender = self.result_sender.clone();
+        let task = self.wait_group.as_ref().unwrap().clone();
         self.pool.spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load_texture_task(req)))
-                .unwrap_or_else(|_| LoadResult::TextureFailure(handle, "texture load task panicked".to_string()));
-            let _ = result_sender.send(result);
-            drop(wg_task);
+            let _task = task;
+            let result = std::panic::catch_unwind(|| load_texture_task(desc))
+                .unwrap_or_else(|_| Err("texture load task panicked".into()));
+            let _ = sender.send(LoadResult::Texture(handle, result));
         });
     }
 
-    /// 排队一个 scene 导入任务。
-    ///
-    /// 导入任务会在后台按文件格式选择 Assimp 或 glTF loader，并在返回前复制出 owned
-    /// Rust 数据。loader result 到 scene handle 的转换由 `AssetSystem` 完成。
-    pub(crate) fn request_load_scene(&self, req: SceneLoadRequest) {
-        let result_sender = self.result_sender.clone();
-        let wg_task = self.wait_group.as_ref().expect("AssetLoadWorker used after drop").clone();
-        let handle = req.handle;
+    /// 整个 reader 调用在 worker 内完成，包含 FFI 数据复制和释放。panic 也必须交回任务键。
+    pub(crate) fn request_load_scene(&self, handle: SceneLoadHandle, desc: SceneLoadDesc) {
+        let sender = self.result_sender.clone();
+        let task = self.wait_group.as_ref().unwrap().clone();
         self.pool.spawn(move || {
-            // worker 边界：任务 panic 转成失败结果送回主线程，不让 unwind 进入 Rayon 默认 abort 路径。
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if Self::is_gltf_path(&req.desc.path) { load_gltf_scene_task(req) } else { load_scene_task(req) }
-            }))
-            .unwrap_or_else(|_| LoadResult::SceneFailure(handle, "scene import task panicked".to_string()));
-            let _ = result_sender.send(result);
-            drop(wg_task);
+            let _task = task;
+            let result = std::panic::catch_unwind(|| {
+                log::info!("Importing model {:?}", desc.path);
+                if Self::is_gltf_path(&desc.path) {
+                    GltfSceneReader::load_path(&desc.path)
+                } else {
+                    TruvixxSceneReader::load_path(&desc.path)
+                }
+            })
+            .unwrap_or_else(|_| Err("model import task panicked".into()));
+            let _ = sender.send(LoadResult::Model(handle, result));
         });
     }
 

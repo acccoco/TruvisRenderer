@@ -342,7 +342,7 @@ select:focus-visible {
 
 .scene-panel {
   display: grid;
-  grid-template-rows: 44px 48px minmax(0, 1fr);
+  grid-template-rows: 44px auto auto minmax(0, 1fr);
   padding: 0 var(--space-2);
 }
 
@@ -512,7 +512,7 @@ select:focus-visible {
   text-align: center;
 }
 
-.instance-inspector {
+.node-inspector {
   display: grid;
   min-height: 0;
   grid-template-rows: 44px minmax(0, 1fr);
@@ -520,50 +520,50 @@ select:focus-visible {
   padding: 0 var(--space-3) var(--space-3);
 }
 
-.instance-state {
+.node-state {
   display: flex;
   align-items: center;
   gap: 7px;
   color: var(--green) !important;
 }
 
-.instance-state--loading {
+.node-state--loading {
   color: var(--amber) !important;
 }
 
-.instance-state .status-dot {
+.node-state .status-dot {
   width: 7px;
   height: 7px;
 }
 
-.instance-details {
+.node-details {
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-color: var(--scrollbar) transparent;
 }
 
-.instance-detail-section {
+.node-detail-section {
   display: grid;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-1);
   border-bottom: 1px solid var(--border-soft);
 }
 
-.instance-detail-section h3 {
+.node-detail-section h3 {
   margin: 0;
   color: var(--text-strong);
   font-size: 12px;
   font-weight: 600;
 }
 
-.instance-detail-section > strong {
+.node-detail-section > strong {
   color: var(--text-value);
   font-size: 12px;
   font-weight: 500;
 }
 
-.instance-detail-section code {
+.node-detail-section code {
   overflow-wrap: anywhere;
   color: var(--muted);
   font-family: var(--font-mono);
@@ -670,7 +670,7 @@ select:focus-visible {
 }
 
 .binding-index,
-.instance-detail-note {
+.node-detail-note {
   margin: 0;
   color: var(--muted);
   font-size: 10px;
@@ -1034,7 +1034,7 @@ input[type="range"] {
     min-height: 520px;
   }
 
-  .instance-inspector {
+  .node-inspector {
     min-height: 420px;
   }
 
@@ -1079,14 +1079,14 @@ input[type="range"] {
 
 /* Scene 筛选及参数编辑复用浅色技术编辑器 tokens。 */
 .scene-filters { display: flex; gap: var(--space-1); padding: var(--space-2); }
-.scene-filters button, .material-binding-button, .instance-detail-section > button {
+.scene-filters button, .material-binding-button, .node-detail-section > button {
   min-height: 28px; padding: var(--space-1) var(--space-2); border: 1px solid var(--border);
   border-radius: var(--radius); background: var(--surface-input); color: var(--text); cursor: pointer;
 }
 .scene-filters button { flex: 1; font-size: 11px; padding-inline: var(--space-1); }
-.scene-filters button:hover, .material-binding-button:hover, .instance-detail-section > button:hover:not(:disabled) { background: var(--cyan-soft); }
+.scene-filters button:hover, .material-binding-button:hover, .node-detail-section > button:hover:not(:disabled) { background: var(--cyan-soft); }
 .scene-filters button[aria-pressed="true"], .material-binding-button[aria-pressed="true"] { background: var(--selected-bg); color: var(--selected-text); border-color: var(--cyan); }
-.instance-detail-section > button:disabled { opacity: 0.5; cursor: default; }
+.node-detail-section > button:disabled { opacity: 0.5; cursor: default; }
 .material-binding-button { text-align: left; overflow: hidden; text-overflow: ellipsis; }
 .vector-field { min-width: 0; margin: 0; padding: var(--space-2) 0; border: 0; border-top: 1px solid var(--border-soft); }
 .vector-field legend { color: var(--text-strong); font-size: 12px; padding-right: var(--space-2); }

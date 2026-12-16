@@ -134,7 +134,6 @@ pub struct OfflineRtPassData {
     pub debug_channel: u32,
     pub sky_sampling_mode: u32,
     pub sky_brightness: f32,
-    pub emissive_nee_enabled: bool,
     pub analytic_nee_enabled: bool,
 }
 
@@ -357,8 +356,8 @@ impl OfflineRtPass {
             channel: pass_data.debug_channel,
             sky_sampling_mode: pass_data.sky_sampling_mode,
             sky_brightness: pass_data.sky_brightness,
-            emissive_nee_enabled: u32::from(pass_data.emissive_nee_enabled),
             analytic_nee_enabled: u32::from(pass_data.analytic_nee_enabled),
+            _padding_0: 0,
             sample_jitter_px: pass_data.sample_jitter_px.into(),
         };
         let shader_stages = vk::ShaderStageFlags::RAYGEN_KHR
@@ -401,7 +400,6 @@ pub struct OfflineRtRgPass<'a> {
     pub debug_channel: u32,
     pub sky_sampling_mode: u32,
     pub sky_brightness: f32,
-    pub emissive_nee_enabled: bool,
     pub analytic_nee_enabled: bool,
 }
 
@@ -428,7 +426,6 @@ impl RgPass for OfflineRtRgPass<'_> {
                 debug_channel: self.debug_channel,
                 sky_sampling_mode: self.sky_sampling_mode,
                 sky_brightness: self.sky_brightness,
-                emissive_nee_enabled: self.emissive_nee_enabled,
                 analytic_nee_enabled: self.analytic_nee_enabled,
             },
         );

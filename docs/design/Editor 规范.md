@@ -4,12 +4,12 @@
 
 ## 状态权威
 
-`GameWorld` 持有场景、天空设置、灯光和实例。`AssetSystem` 持有材质及其他共享资产。WebView 只保存可丢弃的展示投影；Renderer selection 是 CPU handle 语义，不是 GPU slot。
+`GameWorld` 持有场景、天空设置、灯光、节点和绑定。`AssetSystem` 持有材质及其他共享资产。WebView 只保存可丢弃的展示投影；Renderer selection 是 CPU handle 语义，不是 GPU slot。
 
 Transform gizmo 的移动由 Renderer 在 update 阶段直接提交到 `GameWorld`，不新增 gizmo 专用 notification。
 Renderer 的所有选择来源共用私有提交入口，集中比较、赋值、通知和旧 gizmo 展示失效；材质 handle 仅随网格通知传递。
 灯光和 gizmo 统一 GPU 绘制不会改变 selection DTO 或 Editor 请求协议。普通选择不重置 InputState，拖动对象从按下到松开保持绑定。
-Editor 通过既有的 `scene_version` 和 instance/light details 主动查询获得最新 transform/position；现有 selection 等业务通知仍按原有职责工作。
+Editor 通过既有的 `scene_version` 和 node/light details 主动查询获得最新 transform/position；现有 selection 等业务通知仍按原有职责工作。
 
 ```mermaid
 flowchart LR
@@ -24,15 +24,18 @@ flowchart LR
 
 Editor protocol 不拥有 scene，不缓存长期 snapshot，也不把本机 `PathBuf` 或 Vulkan 类型暴露给通用 DTO。
 
-## Instance Transform 投影
+## 节点层级与变换投影
 
-`Instance.transform` 的 world-space `Mat4` 是唯一权威表示。`truvis-world` 按查询使用 glam 分解为
-TRS，并提供矩阵重组与 intrinsic XYZ Euler 角度转换；不保存 TRS 缓存，也不通过查询推进 scene version。
-Quaternion 用于内部旋转表示，Euler 角仅供显示，组合为 `Rx * Ry * Rz`，不能视为原始导入角度。
+对象分页按父先于子的顺序提供 `node_id`、`parent_id` 和深度。空节点可以检查和选择，只有实际绑定几何的节点才有 Mesh 和材质槽。
+视口拾取由当前快照将 GPU slot 解析为节点、Mesh 和 Submesh。换 Mesh 或卸下绑定后丢弃失效的子网格选择。
+
+按 [Prefab 层级](场景以及%20World%20划分.md#从节点层级到渲染实例)，`WorldNode.local_transform` 为权威值。
+Gizmo 和自动化提交世界矩阵，`GameWorld` 使用父节点的仿射逆矩阵还原 local 并立即传播到后代。
+查询按需分解派生世界矩阵。Euler 展示使用 intrinsic XYZ，组合为 `Rx * Ry * Rz`。
 
 World 检查有限值、仿射结构、退化输入与重组误差；shear 等无法可靠表示为 TRS 的矩阵不输出近似值。
 负缩放采用等价分解，不保证恢复原始各轴符号。App RenderThread Client 只装配 DTO，Web 只格式化数值；
-两者均不分解矩阵。`InstanceDetailsDto.transform` 不可用时为 `null`，其他 instance 详情仍正常返回。
+两者均不分解矩阵。`NodeDetailsDto.transform` 不可用时为 `null`，其他节点详情仍正常返回。
 协议只携带世界单位的 Location、角度制 XYZ Rotation 和 Scale，不携带旧矩阵表达或编辑命令。
 
 ## 请求与响应
@@ -46,7 +49,7 @@ RenderThread update 中完成 CPU mutation，而 reply receiver 已不存在。�
 scene version/query 恢复，不能把 timeout 当作 rollback 或 GPU 未完成。若未来需要取消，
 必须同时定义 mutation 领取竞态和 Editor/Automation 两条 lane 的一致语义。
 
-ID 是带 generation 的 opaque handle，WebView 不能解析 index，也不能混用 Instance、Mesh、Material 和 Texture identity。删除或 generation 失效后由 World 返回 stale/not-found。
+ID 是带 generation 的 opaque handle，WebView 不能解析 index，也不能混用 Node、Mesh、Material 和 Texture identity。删除或 generation 失效后由 World 返回 stale/not-found。
 
 ## 背压
 
@@ -78,8 +81,8 @@ Web 请求边界，不改变 World 的重复 mutation 去重和 scene version �
 selection 由 Renderer 唯一持有：灯光图标在 update 通过 CPU 屏幕命中更新，网格在 after_prepare
 取得 GPU raycast 结果后更新。两者共用 tagged selection DTO 与通知；灯光 ID 包含类别和 generation。
 WebView 定期查询 selection，通知丢失时无需依赖 scene version 变化即可恢复。
-Web 只保留一个 `inspectedObject`，可检查 Instance、Light 或 Environment；左栏检查不反向修改 Renderer selection。
-只有实际 selection 变化才更新检查对象，重复轮询不抢占左栏选择。材质编辑绑定当前 instance 的 material bindings。
+Web 只保留一个 `inspectedObject`，可检查 Node、Light 或 Environment。左栏选择节点通过 `SelectNode` 同步 Renderer selection。
+只有实际 selection 变化才更新检查对象，重复轮询不抢占左栏选择。材质编辑绑定当前节点引用的共享材质。
 混合列表保持有界分页和版本校验；标签与搜索仅过滤完整 Web 投影。
 
 灯光与环境修改使用字段 patch，由 World 合并最新状态并原子校验；Gizmo 与 Inspector 共用灯光 mutation。
@@ -101,7 +104,7 @@ accepted 只表示 GameWorld 接受 CPU 请求，不表示 decode、GPU upload�
 
 ## 生命周期
 
-关闭时 App 先拒绝新 invoke/dialog，再让 Renderer 清空 request receiver，随后执行 Renderer/Runtime/Vulkan shutdown。未处理 oneshot 因 sender drop 结束；通知 dispatcher 最后停止。Desktop command 的终态处理先清除 pending import/文件请求，再执行日志或实例化，诊断 unwind 不会导致下一帧重复消费。
+关闭时 App 先拒绝新 invoke/dialog，再让 Renderer 清空 request receiver，随后执行 Renderer/Runtime/Vulkan shutdown。未处理 oneshot 因 sender drop 结束；通知 dispatcher 最后停止。模型请求返回 Prefab 身份，放入场景由调用方明确发起。
 
 Tauri notification task 不访问 GameWorld 或 Vulkan。WebView 退出不改变 RenderThread 的资源销毁 owner。
 

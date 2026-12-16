@@ -63,7 +63,9 @@ Engine 的 `MaterialTexture` 为 48 字节（两行 float4、SRV、sampler 和 p
 `PbrMaterial` 为 256 字节，四槽数组从 offset 64 开始。`Geometry` 为 40 字节，保存五个 device address。
 每个顶点提供一份 float2 UV 和一份 float4 tangent。
 vertex SoA 的 tangent 起点按 16 字节对齐，不把紧凑 float3 当成 16 字节数据。
-`EmissiveTriangleLight` 为 80 字节，仅保存几何身份和采样所需几何信息，UV 由几何表查询。
+`GpuScene` 为 112 字节，实例数组地址在 56，解析光版本在 76，天空分布地址在 88。
+实时与离线 RT push constants 各为 56、32 字节，解析光开关均在 16，末尾的 float2 jitter 分别在 48 和 24。
+表面发射只在命中时累加，共享场景无需额外的发光几何采样表。
 Phong 的 push constants 为 16 字节，字段 offset 为 0/4/8/12；frame/scene root 使用全局 descriptor，
 不再传入 UBO device address。唯一顶点入口为 `raster/phong3d.vs.slang`，复用 `PhongVertex` 读取顶点 UV。
 

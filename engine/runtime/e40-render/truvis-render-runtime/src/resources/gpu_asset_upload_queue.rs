@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use ash::vk;
 
-use truvis_asset::handle::TextureBytes;
+use truvis_asset::handle::{TextureAssetHandle, TextureData};
 use truvis_gfx::commands::barrier::GfxBufferBarrier;
 use truvis_gfx::commands::command_buffer::GfxCommandBuffer;
 use truvis_gfx::commands::command_pool::GfxCommandPool;
@@ -13,7 +13,6 @@ use truvis_gfx::gfx::{GfxDeviceCtx, GfxQueueCtx, GfxResourceCtx};
 use truvis_gfx::resources::buffer::GfxBuffer;
 use truvis_gfx::resources::image::{GfxImage, GfxImageCreateInfo};
 use truvis_gfx::resources::lifecycle::DestroyReason;
-use truvis_asset::handle::TextureAssetHandle;
 
 use truvis_shader_binding::gpu;
 
@@ -57,7 +56,7 @@ pub(crate) struct CompletedSkyDistributionUpload {
 
 /// 一次共享 timeline poll 的 typed completion 集合。
 #[derive(Default)]
-pub(crate) struct RenderAssetUploadCompletions {
+pub(crate) struct GpuAssetUploadCompletions {
     pub(crate) textures: VecDeque<CompletedTextureUpload>,
     pub(crate) sky_distributions: VecDeque<CompletedSkyDistributionUpload>,
 }
@@ -172,7 +171,7 @@ impl GpuAssetUploadQueue {
         device_ctx: GfxDeviceCtx<'_>,
         queue_ctx: GfxQueueCtx<'_>,
         handle: TextureAssetHandle,
-        data: &TextureBytes,
+        data: &TextureData,
     ) -> anyhow::Result<()> {
         let _span = tracy_client::span!("GpuAssetUploadQueue::submit_texture");
         let next_value = self.prepare_submission()?;
@@ -306,7 +305,7 @@ impl GpuAssetUploadQueue {
         &mut self,
         resource_ctx: GfxResourceCtx<'_>,
         device_ctx: GfxDeviceCtx<'_>,
-    ) -> RenderAssetUploadCompletions {
+    ) -> GpuAssetUploadCompletions {
         let _span = tracy_client::span!("GpuAssetUploadQueue::poll");
 
         let device = device_ctx.device();
@@ -337,8 +336,8 @@ impl GpuAssetUploadQueue {
         device_ctx: GfxDeviceCtx<'_>,
         current_value: u64,
         reason: DestroyReason,
-    ) -> RenderAssetUploadCompletions {
-        let mut completed = RenderAssetUploadCompletions::default();
+    ) -> GpuAssetUploadCompletions {
+        let mut completed = GpuAssetUploadCompletions::default();
         let command_pool = self.command_pool.as_ref().expect("GpuAssetUploadQueue command pool missing");
         while self.pending_uploads.front().is_some_and(|upload| current_value >= upload.semaphore_value()) {
             let upload = self.pending_uploads.pop_front().unwrap();

@@ -1,15 +1,22 @@
 use renderer_kit::camera::Camera;
+use truvis_asset::handle::PrefabAssetHandle;
 use truvis_path::TruvisPath;
+use truvis_render_runtime::asset_imports::AssetImports;
+use truvis_render_runtime::asset_system::AssetSystem;
 use truvis_shader_binding::gpu;
 use truvis_world::GameWorld;
-use truvis_render_runtime::asset_imports::{AssetImports, SceneImportHandle};
 
 pub(super) struct CornellScene;
 
 impl CornellScene {
     pub(super) const IMPORT_PATH: &'static str = "fbx/cornell-box.fbx";
 
-    pub(super) fn initialize(world: &mut GameWorld, imports: &mut AssetImports, camera: &mut Camera) -> SceneImportHandle {
+    pub(super) fn initialize(
+        world: &mut GameWorld,
+        assets: &mut AssetSystem,
+        imports: &mut AssetImports,
+        camera: &mut Camera,
+    ) -> PrefabAssetHandle {
         camera.position = glam::vec3(-4.0, 10.0, 10.0);
         camera.euler_yaw_deg = 330.0;
         camera.euler_pitch_deg = -27.0;
@@ -52,6 +59,6 @@ impl CornellScene {
         }).expect("invalid built-in area light");
 
         log::info!("Loading model...");
-        imports.import_scene(TruvisPath::assets(Self::IMPORT_PATH))
+        imports.load_prefab(assets, TruvisPath::assets(Self::IMPORT_PATH)).expect("invalid preset path")
     }
 }

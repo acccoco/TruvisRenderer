@@ -1,7 +1,8 @@
 use std::collections::VecDeque;
 
 use slotmap::Key;
-use truvis_asset::handle::TextureBytes;
+
+use truvis_asset::handle::{TextureAssetHandle, TextureData};
 use truvis_gfx::{
     gfx::{GfxDeviceCtx, GfxImmediateCtx, GfxQueueCtx, GfxResourceCtx},
     resources::{image::GfxImage, lifecycle::DestroyReason, special_buffers::structured_buffer::GfxStructuredBuffer},
@@ -11,7 +12,6 @@ use truvis_render_foundation::{
     handles::{GfxBufferHandle, GfxImageHandle, GfxImageViewHandle},
 };
 use truvis_shader_binding::gpu;
-use truvis_asset::handle::TextureAssetHandle;
 use truvis_world::SceneSkyState;
 
 use crate::{
@@ -102,8 +102,7 @@ impl FallbackSkyDistribution
 }
 
 /// 已发布、可由 scene root device address 引用的真实天空 Alias buffer。
-struct SkyDistributionResource
-{
+struct GpuSkyDistribution {
     buffer_handle: GfxBufferHandle,
     device_address: u64,
     width: u32,
@@ -111,10 +110,8 @@ struct SkyDistributionResource
     version: u32,
 }
 
-impl SkyDistributionResource
-{
-    fn to_binding(&self) -> SkyDistributionBinding
-    {
+impl GpuSkyDistribution {
+    fn to_binding(&self) -> SkyDistributionBinding {
         SkyDistributionBinding {
             device_address: self.device_address,
             width: self.width,
@@ -165,7 +162,7 @@ pub(crate) struct GpuSkyStore
     sky_revision: u64,
     fallback: FallbackSkyTexture,
     fallback_distribution: FallbackSkyDistribution,
-    sky_distribution: Option<SkyDistributionResource>,
+    sky_distribution: Option<GpuSkyDistribution>,
     retired_distributions: Vec<RetiredSkyDistribution>,
     distribution_builder: SkyDistributionBuilder,
     next_request_id: u64,
@@ -259,7 +256,7 @@ impl GpuSkyStore
     pub(crate) fn observe_texture_loaded(
         &mut self,
         handle: TextureAssetHandle,
-        data: &TextureBytes,
+        data: &TextureData,
         gfx_resource_registry: &mut GfxResourceRegistry,
     )
     {
@@ -376,7 +373,7 @@ impl GpuSkyStore
             let buffer_handle = gfx_resource_registry.register_buffer(completed.buffer);
             let version = self.next_distribution_version;
             self.next_distribution_version = self.next_distribution_version.saturating_add(1).max(2);
-            self.sky_distribution = Some(SkyDistributionResource {
+            self.sky_distribution = Some(GpuSkyDistribution {
                 buffer_handle,
                 device_address,
                 width: completed.width,
@@ -556,7 +553,6 @@ impl GpuSkyStore
         let pixels: [u8; 4] = [10, 13, 15, 255];
         let image = GfxImage::from_rgba8(resource_ctx, immediate_ctx, 1, 1, &pixels, "FallbackSky");
         let texture = GpuTextureStore::register_texture_binding(
-            resource_ctx,
             device_ctx,
             gfx_resource_registry,
             shader_binding_system,

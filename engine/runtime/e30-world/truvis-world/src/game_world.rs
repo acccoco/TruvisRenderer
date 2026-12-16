@@ -1,13 +1,17 @@
+mod nodes;
+pub use nodes::WorldNode;
+
 use indexmap::IndexSet;
 use slotmap::{SecondaryMap, SlotMap};
-use truvis_asset::handle::{MaterialAssetHandle, TextureAssetHandle};
+
+use truvis_asset::handle::TextureAssetHandle;
+use truvis_asset::prefab::MeshBinding;
 use truvis_shader_binding::gpu;
 
 use crate::{
     AreaLightShape, LightPatch, LightTarget,
-    components::instance::Instance,
     edit_error::{SceneEditError, SceneHandleKind},
-    guid_new_type::{LightHandle, MeshInstanceHandle},
+    guid_new_type::{LightHandle, NodeHandle},
 };
 
 /// CPU scene 中的 sky / environment 权威状态。
@@ -34,6 +38,31 @@ impl Default for SceneSkyState {
     }
 }
 
+/// 当前 World 的 CPU 场景权威。
+///
+/// 实例、灯光和环境在 update 阶段提交。资产 handle 在场景中只表示引用。
+#[derive(Default)]
+pub struct GameWorld {
+    /// CPU scene 的全局语义版本；只在实际 mutation 成功后推进，失败和 no-op 不推进。
+    scene_version: u64,
+    /// 节点是身份和变换的唯一来源，只有挂载几何的节点进入第二张表。
+    roots: Vec<NodeHandle>,
+    nodes: SlotMap<NodeHandle, WorldNode>,
+    mesh_instances: SecondaryMap<NodeHandle, MeshBinding>,
+    /// 只记录待对账身份，包含已删除 handle；紧凑存储使消费成本与变更数相关。
+    changed_instances: IndexSet<NodeHandle>,
+    /// CPU sky / environment 权威状态。
+    sky_state: SceneSkyState,
+    /// live point light 存储；GPU 侧打包和上传由 render runtime 处理。
+    all_point_lights: SlotMap<LightHandle, gpu::engine::light::PointLight>,
+    /// live spot light 存储；与 point light 分开保存，避免 CPU 语义层提前引入统一 light class。
+    all_spot_lights: SlotMap<LightHandle, gpu::engine::light::SpotLight>,
+    /// live area light 存储；矩形单面发光的采样语义由 realtime RT shader 解释。
+    all_area_lights: SlotMap<LightHandle, gpu::engine::light::AreaLight>,
+    /// point/spot/area light 语义变化版本，用于渲染端拒绝不匹配的 ReSTIR history。
+    light_revision: u32,
+}
+
 impl GameWorld {
     pub fn new() -> Self {
         Self::default()
@@ -47,14 +76,6 @@ impl GameWorld {
     /// 修改灯光世界位置，保留灯光形状与强度。
     pub fn update_light_position(&mut self, target: LightTarget, position: glam::Vec3) -> Result<(), SceneEditError> {
         self.update_light(target, LightPatch { position: Some(position), ..Default::default() })
-    }
-
-    /// 返回全部 live instance。
-    ///
-    /// 调用方不应把 map key 理解为 GPU slot；稳定 slot 由 render-side manager 独立维护。
-    #[inline]
-    pub fn instance_map(&self) -> &SlotMap<MeshInstanceHandle, Instance> {
-        &self.all_instances
     }
 
     /// 返回 CPU scene 的单调递增全局语义版本。
@@ -105,47 +126,8 @@ impl GameWorld {
         &self.sky_state
     }
 
-    /// 按 CPU runtime handle 查询 live instance。
-    #[inline]
-    pub fn get_instance(&self, handle: MeshInstanceHandle) -> Option<&Instance> {
-        self.all_instances.get(handle)
-    }
-
-    /// 返回 instance 最近一次有效编辑的 source revision。
-    #[inline]
-    pub fn instance_revision(&self, handle: MeshInstanceHandle) -> Option<u64> {
-        self.instance_revisions.get(handle).copied()
-    }
-}
-
-/// 当前 World 的 CPU 场景权威。
-///
-/// 实例、灯光和环境在 update 阶段提交。资产 handle 在场景中只表示引用。
-#[derive(Default)]
-pub struct GameWorld {
-    /// CPU scene 的全局语义版本；只在实际 mutation 成功后推进，失败和 no-op 不推进。
-    scene_version: u64,
-    /// live instance 存储；slotmap key 是 CPU scene 内部的 runtime 身份。
-    all_instances: SlotMap<MeshInstanceHandle, Instance>,
-    /// 每个 instance 的 source revision；只在有效 transform/material 编辑后推进。
-    instance_revisions: SecondaryMap<MeshInstanceHandle, u64>,
-    /// 只记录待对账身份，包含已删除 handle；紧凑存储使消费成本与变更数相关。
-    changed_instances: IndexSet<MeshInstanceHandle>,
-    /// CPU sky / environment 权威状态。
-    sky_state: SceneSkyState,
-    /// live point light 存储；GPU 侧打包和上传由 render runtime 处理。
-    all_point_lights: SlotMap<LightHandle, gpu::engine::light::PointLight>,
-    /// live spot light 存储；与 point light 分开保存，避免 CPU 语义层提前引入统一 light class。
-    all_spot_lights: SlotMap<LightHandle, gpu::engine::light::SpotLight>,
-    /// live area light 存储；矩形单面发光的采样语义由 realtime RT shader 解释。
-    all_area_lights: SlotMap<LightHandle, gpu::engine::light::AreaLight>,
-    /// point/spot/area light 语义变化版本，用于渲染端拒绝不匹配的 ReSTIR history。
-    light_revision: u32,
-}
-// 创建与初始化
-impl GameWorld {
     /// prepare 同步接管整个批次；CPU 最终状态仍由 GameWorld 持有。
-    pub fn take_instance_changes(&mut self) -> IndexSet<MeshInstanceHandle> {
+    pub fn take_instance_changes(&mut self) -> IndexSet<NodeHandle> {
         std::mem::take(&mut self.changed_instances)
     }
 
@@ -154,9 +136,6 @@ impl GameWorld {
         self.scene_version = self.scene_version.saturating_add(1);
     }
 
-}
-// 访问器
-impl GameWorld {
     /// 0 区分默认空状态；饱和后不回退，但容量耗尽时无法继续区分编辑。
     fn bump_light_revision(&mut self) {
         self.light_revision = self.light_revision.saturating_add(1).max(1);
@@ -195,89 +174,6 @@ impl GameWorld {
             self.bump_sky_revision();
             self.bump_scene_version();
         }
-        Ok(())
-    }
-
-    /// 调用方提供已解析的资产引用和 mesh submesh 数量，World 校验实例自己的绑定形状。
-    pub fn create_mesh_instance(&mut self, instance: Instance, submesh_count: usize) -> Result<MeshInstanceHandle, SceneEditError> {
-        instance.validate_material_count(submesh_count)?;
-        Instance::validate_transform(instance.transform).map_err(|reason| SceneEditError::InvalidInstanceData { reason })?;
-        let handle = self.all_instances.insert(instance);
-        self.instance_revisions.insert(handle, 1);
-        self.changed_instances.insert(handle);
-        self.bump_scene_version();
-        Ok(handle)
-    }
-
-    /// 从 CPU scene 移除 live instance。
-    ///
-    /// 返回的 instance 数据只代表 CPU 记录。已建立的 GPU-side 映射会在后续 prepare/sync
-    /// 阶段被 `RenderInstanceTable` 识别为 stale 并回收。
-    pub fn remove_mesh_instance(&mut self, handle: MeshInstanceHandle) -> Result<(), SceneEditError> {
-        if self.all_instances.remove(handle).is_none() {
-            return Err(SceneEditError::StaleHandle {
-                kind: SceneHandleKind::Instance,
-            });
-        };
-        self.instance_revisions.remove(handle);
-        self.changed_instances.insert(handle);
-        self.bump_scene_version();
-        Ok(())
-    }
-
-    /// 更新 live instance 的 CPU world transform。
-    ///
-    /// 失效 handle 或非法矩阵返回错误，失败与 no-op 不推进版本或记录变更身份。
-    /// GPU scene 数据由下一次 render runtime 同步更新。
-    pub fn update_instance_transform(
-        &mut self,
-        handle: MeshInstanceHandle,
-        transform: glam::Mat4,
-    ) -> Result<(), SceneEditError> {
-        let Some(instance) = self.all_instances.get_mut(handle) else {
-            return Err(SceneEditError::StaleHandle {
-                kind: SceneHandleKind::Instance,
-            });
-        };
-        Instance::validate_transform(transform).map_err(|reason| SceneEditError::InvalidInstanceData { reason })?;
-        if instance.transform == transform {
-            return Ok(());
-        }
-        instance.transform = transform;
-        self.changed_instances.insert(handle);
-        let revision = self.instance_revisions.get_mut(handle).expect("GameWorld: instance revision missing");
-        *revision = revision.saturating_add(1).max(1);
-        self.bump_scene_version();
-        Ok(())
-    }
-
-    /// 更新 instance 的 material 列表。
-    ///
-    /// v1 不允许更新 instance mesh 引用，因此这里只维护 material -> instance 反向依赖；
-    /// mesh 反向依赖保持创建时的关系不变。
-    pub fn update_instance_materials(
-        &mut self,
-        handle: MeshInstanceHandle,
-        materials: Vec<MaterialAssetHandle>,
-    ) -> Result<(), SceneEditError> {
-        let Some(old_instance) = self.all_instances.get(handle).cloned() else {
-            return Err(SceneEditError::StaleHandle {
-                kind: SceneHandleKind::Instance,
-            });
-        };
-        let expected = old_instance.materials.len();
-        if materials.len() != expected {
-            return Err(SceneEditError::MaterialCountMismatch { expected, actual: materials.len() });
-        }
-        if old_instance.materials == materials {
-            return Ok(());
-        }
-
-        self.all_instances[handle].materials = materials;
-        self.changed_instances.insert(handle);
-        let revision = self.instance_revisions.get_mut(handle).expect("GameWorld: instance revision missing");
-        *revision = revision.saturating_add(1).max(1);
-        self.bump_scene_version();
         Ok(())
     }
 
@@ -403,12 +299,11 @@ impl GameWorld {
     }
 }
 
-// 场景关系索引与 edit 校验
 #[cfg(test)]
 mod tests {
     use slotmap::KeyData;
 
-    use truvis_asset::handle::MeshAssetHandle;
+    use truvis_asset::handle::{MaterialAssetHandle, MeshAssetHandle};
 
     use super::*;
 
@@ -419,26 +314,39 @@ mod tests {
         let material_a = MaterialAssetHandle::from(KeyData::from_ffi(1));
         let material_b = MaterialAssetHandle::from(KeyData::from_ffi(2));
 
+        let node = scene.create_node("mesh".into(), None, glam::Mat4::IDENTITY).unwrap();
         let err = scene
-            .create_mesh_instance(Instance {
-                name: "invalid-material-count".to_string(),
-                mesh,
-                materials: vec![material_a],
-                transform: glam::Mat4::IDENTITY,
-            }, 2)
+            .set_mesh(
+                node,
+                MeshBinding {
+                    mesh,
+                    materials: vec![material_a],
+                },
+                2,
+            )
             .unwrap_err();
         assert_eq!(err, SceneEditError::MaterialCountMismatch { expected: 2, actual: 1 });
 
-        let instance = scene
-            .create_mesh_instance(Instance {
-                name: "valid-material-count".to_string(),
-                mesh,
-                materials: vec![material_a, material_b],
-                transform: glam::Mat4::IDENTITY,
-            }, 2)
+        scene
+            .set_mesh(
+                node,
+                MeshBinding {
+                    mesh,
+                    materials: vec![material_a, material_b],
+                },
+                2,
+            )
             .unwrap();
-
-        let err = scene.update_instance_materials(instance, vec![material_a]).unwrap_err();
+        let err = scene
+            .set_mesh(
+                node,
+                MeshBinding {
+                    mesh,
+                    materials: vec![material_a],
+                },
+                2,
+            )
+            .unwrap_err();
         assert_eq!(err, SceneEditError::MaterialCountMismatch { expected: 2, actual: 1 });
     }
 }

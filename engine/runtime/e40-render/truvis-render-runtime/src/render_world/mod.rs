@@ -10,7 +10,6 @@ pub(crate) mod environment_binding;
 pub(crate) mod raster_draw_cache;
 pub(crate) mod analytic_light_table;
 pub(crate) mod render_data;
-pub(crate) mod render_emissive_light_table;
 pub(crate) mod render_instance_table;
 pub(crate) mod gpu_sky_store;
 pub(crate) mod scene_tlas;

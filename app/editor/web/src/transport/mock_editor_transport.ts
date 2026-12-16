@@ -3,14 +3,14 @@ import type {
   EditorNotification,
   EditorRequest,
   EditorResponse,
-  InstanceDetailsDto,
+  NodeDetailsDto,
   MaterialDto,
   SceneObjectSummary,
   SelectionDto,
 } from '../protocol/generated';
 import type { EditorBackendState, EditorTransport } from './editor_transport';
 
-const MOCK_INSTANCE_ID = 'instance:00000001000003ec';
+const MOCK_NODE_ID = 'node:00000001000003ec';
 const MOCK_MATERIAL_ID = 'material:000000010000da0c';
 
 /** 仅供 Vite 开发视觉验收使用，不参与生产 Tauri IPC/World 语义。 */
@@ -31,16 +31,17 @@ export class MockEditorTransport implements EditorTransport {
     normal_scale: 1,
     emissive_factor: [0, 0, 0],
   };
-  private readonly selection: SelectionDto = {
+  private selection: SelectionDto = {
     type: 'submesh',
-    instance_id: MOCK_INSTANCE_ID,
+    node_id: MOCK_NODE_ID,
     submesh_index: 1,
     material_id: MOCK_MATERIAL_ID,
   };
-  private readonly instances: Extract<SceneObjectSummary, { type: 'instance' }>[] = Array.from({ length: 18 }, (_, index) => ({
-    type: 'instance',
-    instance_id: index === 3 ? MOCK_INSTANCE_ID : `instance:000000010000${(1001 + index).toString(16).padStart(4, '0')}`,
-    name: index === 3 ? 'Sponza_Curtain_West' : `Sponza_Instance_${String(index + 1).padStart(2, '0')}`,
+  private readonly nodes: Extract<SceneObjectSummary, { type: 'node' }>[] = Array.from({ length: 18 }, (_, index) => ({
+    type: 'node',
+    node_id: index === 3 ? MOCK_NODE_ID : `node:000000010000${(1001 + index).toString(16).padStart(4, '0')}`,
+    name: index === 3 ? 'Sponza_Curtain_West' : `Sponza_Node_${String(index + 1).padStart(2, '0')}`,
+    depth: 0, parent_id: null,
     material_count: index % 4 === 3 ? 3 : (index % 2) + 1,
   }));
   private readonly lights: LightDetailsDto[] = [
@@ -50,7 +51,7 @@ export class MockEditorTransport implements EditorTransport {
   ];
   private environment: EnvironmentDetailsDto = { scene_version: '24', enabled: true, brightness: 1, texture_id: null, file_name: null, load_state: 'unset' };
   private get objects(): SceneObjectSummary[] {
-    return [...this.instances, ...this.lights.map((light): SceneObjectSummary => ({
+    return [...this.nodes, ...this.lights.map((light): SceneObjectSummary => ({
       type: light.parameters.kind, light_id: light.light_id, name: `${light.parameters.kind} Light 1`,
     })), { type: 'environment', name: 'Environment / HDRI (not set)' }];
   }
@@ -76,6 +77,11 @@ export class MockEditorTransport implements EditorTransport {
   async request(request: EditorRequest): Promise<EditorResponse> {
     await new Promise((resolve) => window.setTimeout(resolve, 34));
     if (request.category === 'command') {
+      if (request.payload.type === 'select_node') {
+        this.selection = { type: 'node', node_id: request.payload.node_id };
+        this.emitNotification({ type: 'selection_changed', payload: this.selection });
+        return { type: 'selection', payload: this.selection };
+      }
       if (request.payload.type === 'update_light') return this.updateLight(request.payload.light_id, request.payload.patch);
       if (request.payload.type === 'update_environment') {
         const patch = request.payload.patch;
@@ -124,13 +130,13 @@ export class MockEditorTransport implements EditorTransport {
       }
       case 'get_selection':
         return { type: 'selection', payload: this.selection };
-      case 'get_instance_details': {
-        const instanceId = request.payload.instance_id;
-        const object = this.instances.find((candidate) => candidate.instance_id === instanceId);
+      case 'get_node_details': {
+        const nodeId = request.payload.node_id;
+        const object = this.nodes.find((candidate) => candidate.node_id === nodeId);
         if (!object) {
           return {
             type: 'error',
-            payload: { code: 'stale_object', message: 'instance ID is no longer valid' },
+            payload: { code: 'stale_object', message: 'node ID is no longer valid' },
           };
         }
         const materials = Array.from({ length: object.material_count }, (_, submeshIndex) => ({
@@ -138,12 +144,12 @@ export class MockEditorTransport implements EditorTransport {
           material_id: submeshIndex === 1 ? MOCK_MATERIAL_ID : `material:000000010000da${(10 + submeshIndex).toString(16)}`,
           name: submeshIndex === 1 ? this.material.name : `Sponza_Material_${submeshIndex + 1}`,
         }));
-        const details: InstanceDetailsDto = {
+        const details: NodeDetailsDto = {
           scene_version: String(this.sceneVersion),
-          instance_id: object.instance_id,
+          node_id: object.node_id,
           name: object.name,
           // 最后一项覆盖不可分解状态；mock 只提供投影，不执行矩阵运算。
-          transform: object === this.instances[this.instances.length - 1] ? null : {
+          transform: object === this.nodes[this.nodes.length - 1] ? null : {
             location: [124.5, 32, -48.25],
             rotation_degrees: [30, 0, 0],
             scale: [1, 1, 1],
@@ -154,7 +160,7 @@ export class MockEditorTransport implements EditorTransport {
           },
           materials,
         };
-        return { type: 'instance_details', payload: details };
+        return { type: 'node_details', payload: details };
       }
       case 'get_material':
         return { type: 'material', payload: { ...structuredClone(this.material), id: request.payload.material_id } };

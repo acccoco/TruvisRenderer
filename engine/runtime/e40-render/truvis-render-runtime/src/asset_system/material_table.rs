@@ -7,7 +7,7 @@ use slotmap::SlotMap;
 
 use truvis_asset::handle::{CoverageMode, MaterialAssetHandle, MaterialClass, TextureAssetHandle};
 use truvis_asset::material::MaterialData;
-use truvis_asset::material_texture::{TextureChannel, TextureTransform};
+use truvis_asset::material_texture::TextureTransform;
 use truvis_gfx::commands::barrier::{GfxBarrierMask, GfxBufferBarrier};
 use truvis_gfx::commands::command_buffer::GfxCommandBuffer;
 use truvis_gfx::gfx::GfxResourceCtx;
@@ -30,25 +30,26 @@ struct SlotDirtyInfo {
     dirty_frame_id: u64,
 }
 
-/// 渲染场景只观察会影响画面或发光采样的投影版本。
-#[derive(Clone, Copy, Default)]
-pub(crate) struct MaterialRevisions {
-    pub(crate) appearance: u64,
-    pub(crate) emissive: u64,
-}
-
 struct MaterialRecord {
+    source: Option<super::ModelPart>,
     slot: usize,
     data: MaterialData,
     gpu: gpu::engine::material::PbrMaterial,
-    revisions: MaterialRevisions,
+    /// 仅在渲染参数或已发布的纹理绑定变化时推进。
+    render_revision: u64,
 }
 
 impl MaterialRecord {
-    fn waiting_for_texture(&self, textures: &SlotMap<TextureAssetHandle, TextureRecord>) -> bool {
+    fn waiting_for_texture(
+        &self,
+        gpu: &GpuTextureStore,
+        textures: &SlotMap<TextureAssetHandle, TextureRecord>,
+    ) -> bool {
         self.data.textures.iter().zip(&self.gpu.textures).any(|(source, binding)| {
             binding.image.index == BindlessSrvHandle::null().0.index
-                && source.as_ref().is_some_and(|slot| textures.contains_key(slot.texture))
+                && source.as_ref().is_some_and(|slot| {
+                    textures.get(slot.texture).is_some_and(|record| gpu.can_publish(slot.texture, record))
+                })
         })
     }
 }
@@ -126,25 +127,27 @@ impl MaterialTable {
         self.free_slots.len()
     }
 
+    pub(super) fn source(&self, handle: MaterialAssetHandle) -> Option<super::ModelPart> {
+        self.records.get(handle)?.source
+    }
+
     pub(super) fn register(
         &mut self,
         data: MaterialData,
+        source: Option<super::ModelPart>,
         textures: &SlotMap<TextureAssetHandle, TextureRecord>,
         gpu_textures: &GpuTextureStore,
     ) -> anyhow::Result<MaterialAssetHandle> {
-        data.validate().map_err(anyhow::Error::msg)?;
         let &slot = self.free_slots.last().ok_or_else(|| anyhow::anyhow!("material slots exhausted"))?;
         let gpu = Self::build_gpu_material(&data, gpu_textures);
         let record = MaterialRecord {
+            source,
             slot,
             data,
             gpu,
-            revisions: MaterialRevisions {
-                appearance: 1,
-                emissive: 1,
-            },
+            render_revision: 1,
         };
-        let waiting = record.waiting_for_texture(textures);
+        let waiting = record.waiting_for_texture(gpu_textures, textures);
         self.free_slots.pop();
         let handle = self.records.insert(record);
         self.slot_to_handle[slot] = Some(handle);
@@ -172,15 +175,11 @@ impl MaterialTable {
             return Ok(true);
         }
 
-        let changed_emissive = Self::emissive_projection_changed(&record.data, &data);
         record.gpu = Self::build_gpu_material(&data, gpu_textures);
         record.data = data;
-        record.revisions.appearance = record.revisions.appearance.saturating_add(1);
-        if changed_emissive {
-            record.revisions.emissive = record.revisions.emissive.saturating_add(1);
-        }
+        record.render_revision = record.render_revision.saturating_add(1);
         let slot = record.slot;
-        if record.waiting_for_texture(textures) {
+        if record.waiting_for_texture(gpu_textures, textures) {
             self.waiting.insert(handle);
         } else {
             self.waiting.swap_remove(&handle);
@@ -208,11 +207,11 @@ impl MaterialTable {
                 }
             }
             let slot = record.slot;
-            if !record.waiting_for_texture(textures) {
+            if !record.waiting_for_texture(gpu_textures, textures) {
                 self.waiting.swap_remove_index(index);
             }
             if changed {
-                record.revisions.appearance = record.revisions.appearance.saturating_add(1);
+                record.render_revision = record.render_revision.saturating_add(1);
                 self.mark_dirty(slot);
             }
         }
@@ -261,8 +260,8 @@ impl MaterialTable {
         self.records.get(handle).map(|record| &record.data)
     }
 
-    pub(super) fn revision(&self, handle: MaterialAssetHandle) -> Option<MaterialRevisions> {
-        self.records.get(handle).map(|record| record.revisions)
+    pub(super) fn revision(&self, handle: MaterialAssetHandle) -> Option<u64> {
+        self.records.get(handle).map(|record| record.render_revision)
     }
 
     pub(super) fn binding(&self, handle: MaterialAssetHandle) -> Option<(u32, &MaterialData)> {
@@ -385,12 +384,6 @@ impl MaterialTable {
             && left.textures == right.textures
             && left.normal_scale == right.normal_scale
             && left.emissive_factor == right.emissive_factor
-    }
-
-    fn emissive_projection_changed(left: &MaterialData, right: &MaterialData) -> bool {
-        left.class != right.class
-            || left.emissive_factor != right.emissive_factor
-            || left.textures[TextureChannel::Emissive as usize] != right.textures[TextureChannel::Emissive as usize]
     }
 
     /// 所有通道使用相同的 null binding 表示未发布的贴图。

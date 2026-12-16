@@ -16,7 +16,8 @@ Streamline runtime。
 
 外层 `just cxx-debug` / `just cxx` 先构建 CMake，再构建 binding。本 crate 的 `build.rs` 手写 wrapper、
 SDK DLL 和四个项目 JSON 的列表；Debug 使用 SDK development 目录，可选复制 `sl.imgui.dll`。
-文件部署到 Cargo profile 根与 `deps/`，默认初始化仍从当前 executable 目录加载。
+RR 的 `nvngx_dlssd.dll` 在 Debug 和 Release 均取自 [`external/dlss-rr`](../../../external/README.md)，
+执行 `just fetch-res dlss-rr` 下载。文件部署到 Cargo profile 根与 `deps/`，默认初始化仍从当前 executable 目录加载。
 import library 直接从 `TRUVIS_CXX_TOOL` 选定的 native 目录链接，不链接 `sl.interposer.lib`。
 删除依赖或手工删除部署文件后需清理相应构建产物再重建，不自动维护历史部署。
 

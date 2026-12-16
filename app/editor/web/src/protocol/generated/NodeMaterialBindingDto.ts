@@ -2,11 +2,11 @@
 import type { MaterialId } from "./MaterialId";
 
 /**
- * Instance 详情中的一条 submesh/material binding。
+ * Node 详情中的一条 submesh/material binding。
  */
-export type InstanceMaterialBindingDto = {
+export type NodeMaterialBindingDto = {
 /**
- * Instance-local submesh 顺序；同一索引同时选择 mesh geometry 和 material。
+ * Node-local submesh 顺序；同一索引同时选择 mesh geometry 和 material。
  */
 submesh_index: number,
 /**

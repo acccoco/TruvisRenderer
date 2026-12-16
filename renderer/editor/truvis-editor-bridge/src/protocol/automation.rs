@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    EditorError, InstanceDetailsDto, InstanceId, InstanceTransformDto, MaterialDto, MaterialId, MaterialPatch,
-    SceneObjectsPage, SceneVersion,
+    EditorError, MaterialDto, MaterialId, MaterialPatch, NodeDetailsDto, NodeId, NodeTransformDto, SceneObjectsPage,
+    SceneVersion,
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -14,23 +14,31 @@ pub enum AutomationQuery {
         limit: u16,
         expected_scene_version: Option<SceneVersion>,
     },
-    GetInstanceDetails {
-        instance_id: InstanceId,
+    GetNodeDetails {
+        node_id: NodeId,
     },
     GetMaterial {
         material_id: MaterialId,
     },
-    GetSceneImportStatus {
-        import_id: String,
+    GetPrefabStatus {
+        prefab_id: String,
     },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AutomationCommand {
+    InstantiatePrefab {
+        prefab_id: String,
+        parent: Option<NodeId>,
+        scene: Option<usize>,
+        subtree: Option<usize>,
+        placement: Option<NodeTransformDto>,
+        expected_scene_version: Option<SceneVersion>,
+    },
     UpdateTransform {
-        instance_id: InstanceId,
-        transform: InstanceTransformDto,
+        node_id: NodeId,
+        transform: NodeTransformDto,
         expected_scene_version: Option<SceneVersion>,
     },
     UpdateMaterial {
@@ -38,7 +46,7 @@ pub enum AutomationCommand {
         patch: MaterialPatch,
         expected_scene_version: Option<SceneVersion>,
     },
-    ImportScene {
+    LoadPrefab {
         path: String,
         expected_scene_version: Option<SceneVersion>,
     },
@@ -56,17 +64,21 @@ pub enum AutomationRequest {
 pub enum AutomationResponse {
     SceneSummary(SceneSummaryDto),
     SceneObjects(SceneObjectsPage),
-    InstanceDetails(InstanceDetailsDto),
+    NodeDetails(NodeDetailsDto),
     Material(MaterialDto),
     CommandApplied {
         scene_version: SceneVersion,
         material: Option<MaterialDto>,
     },
-    SceneImportAccepted {
-        import_id: String,
+    PrefabInstantiated {
+        roots: Vec<NodeId>,
         scene_version: SceneVersion,
     },
-    SceneImportStatus(SceneImportStatusDto),
+    PrefabAccepted {
+        prefab_id: String,
+        scene_version: SceneVersion,
+    },
+    PrefabStatus(PrefabStatusDto),
     Error(EditorError),
 }
 
@@ -79,10 +91,26 @@ pub struct SceneSummaryDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SceneImportStatusDto {
-    pub import_id: String,
+pub struct PrefabStatusDto {
+    pub prefab_id: String,
     pub status: String,
     pub error: Option<String>,
+    pub default_scene: Option<usize>,
+    pub scenes: Vec<PrefabSceneDto>,
+    pub nodes: Vec<PrefabNodeDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrefabSceneDto {
+    pub name: Option<String>,
+    pub roots: Vec<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrefabNodeDto {
+    pub name: String,
+    pub children: Vec<usize>,
+    pub has_mesh: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

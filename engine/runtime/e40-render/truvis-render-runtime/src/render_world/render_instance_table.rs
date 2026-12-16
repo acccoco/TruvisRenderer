@@ -5,12 +5,11 @@ use ash::vk;
 use indexmap::IndexSet;
 use slotmap::SecondaryMap;
 
+use truvis_asset::handle::{MaterialAssetHandle, MeshAssetHandle};
 use truvis_render_foundation::frame_label::FrameLabel;
 use truvis_shader_binding::gpu;
 use truvis_world::GameWorld;
-use truvis_world::components::instance::Instance;
-use truvis_asset::handle::{MaterialAssetHandle, MeshAssetHandle};
-use truvis_world::guid_new_type::MeshInstanceHandle;
+use truvis_world::guid_new_type::NodeHandle;
 
 use crate::asset_system::mesh_geometry::MeshRenderData;
 use crate::render_world::render_data::{GpuInstanceSlot, InstanceRenderData, RenderData};
@@ -24,21 +23,31 @@ enum InstanceState {
     Active,
 }
 
-/// 单个 runtime instance 在 render-side 的稳定绑定。
-///
-/// `last_submitted_transform` 是运动历史的唯一提交基准；prepare 期间不会提前推进它。
+/// 渲染只观察最终矩阵和绑定，节点名称、父子关系与 local 留在 GameWorld。
+struct RenderInstance {
+    mesh: MeshAssetHandle,
+    materials: Vec<MaterialAssetHandle>,
+    world_transform: glam::Mat4,
+}
+
 struct InstanceBinding {
     slot: GpuInstanceSlot,
     state: InstanceState,
-    /// 最终对账后保存的渲染相关 instance 副本；打包阶段不回读 CPU GameWorld。
-    source: Instance,
-    source_revision_seen: u64,
+    instance: RenderInstance,
     requires_any_hit: bool,
-    current_version: u64,
-    last_submitted_transform: glam::Mat4,
-    /// None 表示本身份尚未参与主视图提交，首次上传令 previous=current。
-    last_submitted_version: Option<u64>,
-    /// 只记录已入队的 GPU 写入；不能把该 FIF 上次使用的 current 当作全局 previous。
+    transform_sync: TransformSyncState,
+}
+
+#[derive(Clone, Copy)]
+struct SubmittedTransform {
+    matrix: glam::Mat4,
+    version: u64,
+}
+
+/// 主视图提交才推进历史，上传提交只确认当前 FIF 的矩阵版本对。
+struct TransformSyncState {
+    transform_version: u64,
+    last_submitted: Option<SubmittedTransform>,
     uploaded_versions: [Option<(u64, u64)>; FrameLabel::COUNT],
 }
 
@@ -56,7 +65,7 @@ struct RetiredSlot {
 /// 保证 after_prepare 中的同步查询能把 GPU world 结果还原成 CPU world handle。
 #[derive(Clone)]
 pub(crate) struct RayCastInstanceRecord {
-    pub(crate) instance: MeshInstanceHandle,
+    pub(crate) node: NodeHandle,
     pub(crate) mesh: MeshAssetHandle,
     pub(crate) materials: Vec<MaterialAssetHandle>,
 }
@@ -65,21 +74,21 @@ pub(crate) struct RayCastInstanceRecord {
 ///
 /// 在 mesh 发布前保持 pending，发布后以稳定 instance slot 进入 GPUScene、TLAS 与拾取索引。
 pub struct RenderInstanceTable {
-    bindings: SecondaryMap<MeshInstanceHandle, InstanceBinding>,
+    bindings: SecondaryMap<NodeHandle, InstanceBinding>,
     /// 镜像首次建立时读取完整 membership，后续只处理实际编辑和 mesh 已就绪的等待实例。
     initialized: bool,
     /// 已接管的最终状态候选；整批对账成功后清空，异常时保留以便重新读取 CPU 最终状态。
-    pending_candidates: IndexSet<MeshInstanceHandle>,
+    pending_candidates: IndexSet<NodeHandle>,
     /// 状态已经改变但尚未成功打包交付的通知，不能因下一次对账成为 no-op 而丢失。
-    pending_update: RenderInstanceUpdateResult,
+    pending_update: InstanceChanges,
     free_slots: Vec<GpuInstanceSlot>,
     retired_slots: Vec<RetiredSlot>,
     current_frame_id: u64,
     ray_cast_records: Vec<Option<RayCastInstanceRecord>>,
-    dirty_instances: IndexSet<MeshInstanceHandle>,
+    dirty_instances: IndexSet<NodeHandle>,
     /// 只有 copy/barrier 完整录制后才接管；未确认时不能开始下一次 prepare。
     pending_upload: Option<PreparedInstanceUpload>,
-    pending_history: Vec<(MeshInstanceHandle, u64)>,
+    pending_history: Vec<(NodeHandle, u64)>,
 }
 
 /// 本次矩阵写入的准备结果；CPU 打包成功不等于 command 已录制或 queue 已提交。
@@ -87,14 +96,14 @@ pub struct RenderInstanceTable {
 pub(crate) struct PreparedInstanceUpload {
     pub(crate) regions: Vec<vk::BufferCopy>,
     frame_label: FrameLabel,
-    versions: Vec<(MeshInstanceHandle, (u64, u64))>,
-    history: Vec<(MeshInstanceHandle, u64)>,
+    versions: Vec<(NodeHandle, (u64, u64))>,
+    history: Vec<(NodeHandle, u64)>,
 }
 
 /// instance 阶段对 RenderWorld 对账暴露的结构化结果。
 #[derive(Default)]
-pub(crate) struct RenderInstanceUpdateResult {
-    pub(crate) active_set_changed: bool,
+pub(crate) struct InstanceChanges {
+    pub(crate) structure_changed: bool,
     pub(crate) transform_changed: bool,
     pub(crate) requires_any_hit_changed: bool,
     pub(crate) material_binding_changed: bool,
@@ -107,7 +116,7 @@ impl RenderInstanceTable {
             bindings: SecondaryMap::new(),
             initialized: false,
             pending_candidates: IndexSet::new(),
-            pending_update: RenderInstanceUpdateResult::default(),
+            pending_update: InstanceChanges::default(),
             free_slots: Vec::new(),
             retired_slots: Vec::new(),
             current_frame_id,
@@ -140,15 +149,19 @@ impl RenderInstanceTable {
         assert_eq!(*upload.frame_label, *frame_label, "instance upload confirmed for another FIF");
         for &(handle, (current, previous)) in &upload.versions {
             let binding = self.bindings.get(handle).expect("uploaded instance disappeared within frame");
-            assert_eq!(binding.current_version, current, "instance changed after recording");
-            assert_eq!(binding.last_submitted_version.unwrap_or(current), previous, "instance history changed after recording");
+            assert_eq!(binding.transform_sync.transform_version, current, "instance changed after recording");
+            assert_eq!(
+                binding.transform_sync.last_submitted.map(|last| last.version).unwrap_or(current),
+                previous,
+                "instance history changed after recording"
+            );
         }
         for &(handle, version) in &upload.history {
             let binding = self.bindings.get(handle).expect("recorded instance history disappeared within frame");
-            assert_eq!(binding.current_version, version, "instance changed after recording");
+            assert_eq!(binding.transform_sync.transform_version, version, "instance changed after recording");
         }
         for &(handle, versions) in &upload.versions {
-            self.bindings.get_mut(handle).unwrap().uploaded_versions[*frame_label] = Some(versions);
+            self.bindings.get_mut(handle).unwrap().transform_sync.uploaded_versions[*frame_label] = Some(versions);
         }
         self.pending_history = self.pending_upload.take().unwrap().history;
     }
@@ -161,21 +174,23 @@ impl RenderInstanceTable {
             // 全部身份与版本先通过检查，再推进任何实例历史，避免后项失效留下部分确认。
             for &(handle, version) in &self.pending_history {
                 let binding = self.bindings.get(handle).expect("rendered instance disappeared within frame");
-                assert_eq!(binding.current_version, version, "instance changed after prepare");
+                assert_eq!(binding.transform_sync.transform_version, version, "instance changed after prepare");
             }
             for &handle in &self.dirty_instances {
                 assert!(self.bindings.contains_key(handle), "dirty instance disappeared within frame");
             }
             for &(handle, version) in &self.pending_history {
                 let binding = self.bindings.get_mut(handle).unwrap();
-                binding.last_submitted_transform = binding.source.transform;
-                binding.last_submitted_version = Some(version);
+                binding.transform_sync.last_submitted = Some(SubmittedTransform {
+                    matrix: binding.instance.world_transform,
+                    version,
+                });
             }
             self.dirty_instances.retain(|handle| {
                 let binding = &self.bindings[*handle];
-                let version = binding.current_version;
-                binding.last_submitted_version != Some(version)
-                    || binding.uploaded_versions.iter().any(|pair| *pair != Some((version, version)))
+                let version = binding.transform_sync.transform_version;
+                binding.transform_sync.last_submitted.map(|last| last.version) != Some(version)
+                    || binding.transform_sync.uploaded_versions.iter().any(|pair| *pair != Some((version, version)))
             });
         }
         self.pending_history.clear();
@@ -201,24 +216,23 @@ impl RenderInstanceTable {
         };
         for handle in handles {
             let binding = &self.bindings[handle];
-            let current = binding.current_version;
-            let previous = binding.last_submitted_version.unwrap_or(current);
-            let uploaded = binding.uploaded_versions[*frame_label];
+            let current = binding.transform_sync.transform_version;
+            let previous = binding.transform_sync.last_submitted.map(|last| last.version).unwrap_or(current);
+            let uploaded = binding.transform_sync.uploaded_versions[*frame_label];
             let write_current = full_records || uploaded.is_none_or(|pair| pair.0 != current);
             let write_previous = full_records || uploaded.is_none_or(|pair| pair.1 != previous);
             let slot = binding.slot.as_usize();
             let record = &mut stage[slot];
             if write_current {
-                record.model = binding.source.transform.into();
-                record.inv_model = binding.source.transform.inverse().into();
+                record.model = binding.instance.world_transform.into();
+                record.inv_model = binding.instance.world_transform.inverse().into();
             }
             if write_previous {
-                record.prev_model = if binding.last_submitted_version.is_some() {
-                    binding.last_submitted_transform
-                } else {
-                    binding.source.transform
-                }
-                .into();
+                record.prev_model = binding
+                    .transform_sync
+                    .last_submitted
+                    .map_or(binding.instance.world_transform, |last| last.matrix)
+                    .into();
             }
             if full_records {
                 upload.regions.push(Self::instance_region(slot, 0, size_of::<gpu::engine::scene::Instance>()));
@@ -246,7 +260,7 @@ impl RenderInstanceTable {
             if write_current || write_previous {
                 upload.versions.push((handle, (current, previous)));
             }
-            if binding.last_submitted_version != Some(current) {
+            if binding.transform_sync.last_submitted.map(|last| last.version) != Some(current) {
                 upload.history.push((handle, current));
             }
         }
@@ -277,24 +291,25 @@ impl RenderInstanceTable {
         self.ray_cast_records.get(instance_slot as usize)?.as_ref()
     }
 
-    /// 将 CPU `MeshInstanceHandle + submesh_index` 解析为当前 prepare 快照里的稳定 GPU draw key。
+    /// 将 CPU `NodeHandle + submesh_index` 解析为当前 prepare 快照里的稳定 GPU draw key。
     ///
     /// 该接口只做只读查询，不激活 pending instance，也不重新遍历 CPU scene。`ray_cast_records`
     /// 与 raster draw cache 在同一次 prepare 中生成，因此这里用它校验 slot 仍属于同一个
-    /// `MeshInstanceHandle`，并用 material 数量作为 instance-local submesh 边界。
+    /// `NodeHandle`，并用 material 数量作为 instance-local submesh 边界。
     pub(crate) fn resolve_active_raster_submesh(
         &self,
-        instance: MeshInstanceHandle,
+        node: NodeHandle,
+        mesh: MeshAssetHandle,
         submesh_index: u32,
     ) -> Option<(u32, u32)> {
-        let binding = self.bindings.get(instance)?;
+        let binding = self.bindings.get(node)?;
         if binding.state != InstanceState::Active {
             return None;
         }
 
         let slot = binding.slot.as_u32();
         let record = self.ray_cast_record(slot)?;
-        if record.instance != instance || submesh_index as usize >= record.materials.len() {
+        if record.node != node || record.mesh != mesh || submesh_index as usize >= record.materials.len() {
             return None;
         }
 
@@ -302,7 +317,7 @@ impl RenderInstanceTable {
     }
 
     /// 在任何可能失败的 prepare 工作之前接管身份；对账继续读取 CPU 最终状态。
-    pub(crate) fn queue_changes(&mut self, candidates: IndexSet<MeshInstanceHandle>) {
+    pub(crate) fn queue_changes(&mut self, candidates: IndexSet<NodeHandle>) {
         self.pending_candidates.extend(candidates);
     }
 
@@ -311,14 +326,14 @@ impl RenderInstanceTable {
         &mut self,
         scene: &GameWorld,
         assets: &'a AssetSystem,
-    ) -> (RenderData<'a>, RenderInstanceUpdateResult) {
+    ) -> (RenderData<'a>, InstanceChanges) {
         assert!(self.pending_upload.is_none() && self.pending_history.is_empty(), "previous frame was not finished");
         if !self.initialized {
-            self.pending_candidates.extend(scene.instance_map().keys());
+            self.pending_candidates.extend(scene.mesh_instances().map(|(id, _)| id));
             self.initialized = true;
         }
         self.pending_candidates.extend(self.bindings.iter().filter_map(|(handle, binding)| {
-            (binding.state == InstanceState::Pending && assets.mesh_is_ready(binding.source.mesh)).then_some(handle)
+            (binding.state == InstanceState::Pending && assets.mesh_is_ready(binding.instance.mesh)).then_some(handle)
         }));
         self.sync_scene_instances(scene, assets);
 
@@ -339,7 +354,7 @@ impl RenderInstanceTable {
         active_instances.sort_by_key(|(_, binding)| binding.slot);
 
         for (handle, binding) in active_instances {
-            let instance = &binding.source;
+            let instance = &binding.instance;
             let mesh_index = if let Some(&index) = mesh_handle_to_index.get(&instance.mesh) {
                 index
             } else {
@@ -369,10 +384,10 @@ impl RenderInstanceTable {
                 material_slots,
                 material_handles: instance.materials.clone(),
                 requires_any_hit,
-                transform: instance.transform,
+                transform: instance.world_transform,
             });
             self.ray_cast_records[binding.slot.as_usize()] = Some(RayCastInstanceRecord {
-                instance: handle,
+                node: handle,
                 mesh: instance.mesh,
                 materials: instance.materials.clone(),
             });
@@ -386,82 +401,55 @@ impl RenderInstanceTable {
         (render_data, std::mem::take(&mut self.pending_update))
     }
 
-    fn sync_scene_instances(
-        &mut self,
-        scene: &GameWorld,
-        assets: &AssetSystem,
-    ) {
-        if !self.pending_candidates.is_empty() {
-            log::debug!("RenderInstanceTable: reconcile {} candidate instances", self.pending_candidates.len());
-        }
-        // 整批完成前保留候选及顺序；失败重入对账是幂等的，已产生的通知单独保留。
+    fn sync_scene_instances(&mut self, scene: &GameWorld, assets: &AssetSystem) {
+        // 先完成所有撤下，再插入新 generation。SecondaryMap 同槽新键会覆盖旧键。
         for index in 0..self.pending_candidates.len() {
-            let handle = self.pending_candidates[index];
-            let Some(instance) = scene.get_instance(handle) else {
-                self.pending_update.active_set_changed |= self.retire_instance_binding(handle);
-                continue;
-            };
-            let source_revision =
-                scene.instance_revision(handle).expect("RenderInstanceTable: live instance revision missing");
-            let ready = assets.mesh_is_ready(instance.mesh);
-            if !self.bindings.contains_key(handle) {
-                self.register_instance(handle, instance, source_revision);
+            let id = self.pending_candidates[index];
+            let Some(old) = self.bindings.get(id) else { continue };
+            if scene.mesh_binding(id).is_none_or(|new| new.mesh != old.instance.mesh) {
+                self.pending_update.structure_changed |= self.retire_instance_binding(id);
             }
-            let binding = self.bindings.get_mut(handle).expect("instance binding just installed");
-            let source_changed = binding.source_revision_seen != source_revision;
-            let transform_changed = source_changed && binding.source.transform != instance.transform;
-            let material_binding_changed = source_changed && binding.source.materials != instance.materials;
-            let current_version = if transform_changed {
-                binding.current_version.checked_add(1).expect("instance transform version overflow")
-            } else {
-                binding.current_version
-            };
-            let source = source_changed.then(|| instance.clone());
-            let was_active = binding.state == InstanceState::Active;
-            if transform_changed && was_active {
-                log::debug!(
-                    "RenderInstanceTable: transform dirty handle={:?} stable_slot={}", handle, binding.slot.as_u32()
-                );
-            }
-            if was_active != ready {
-                log::trace!(
-                    "RenderInstanceTable: {} handle={:?} stable_slot={}",
-                    if ready { "activate" } else { "deactivate" }, handle, binding.slot.as_u32()
+        }
+
+        for index in 0..self.pending_candidates.len() {
+            let id = self.pending_candidates[index];
+            let Some(mesh) = scene.mesh_binding(id) else { continue };
+            let world_transform = scene.node(id).expect("binding without node").world_transform;
+            if !self.bindings.contains_key(id) {
+                self.register_instance(
+                    id,
+                    RenderInstance {
+                        mesh: mesh.mesh,
+                        materials: mesh.materials.clone(),
+                        world_transform,
+                    },
                 );
             }
 
-            // 本身份的查询、诊断与可失败预检均成功后，再一起提交镜像及下游变更标记。
-            if let Some(source) = source {
-                binding.source = source;
-                binding.source_revision_seen = source_revision;
-            }
-            binding.current_version = current_version;
-            if transform_changed && was_active {
-                self.dirty_instances.insert(handle);
-                self.pending_update.transform_changed = true;
-            }
-            self.pending_update.material_binding_changed |= material_binding_changed && was_active;
-            match (binding.state, ready) {
-                (InstanceState::Pending, true) => {
-                    binding.state = InstanceState::Active;
-                    binding.last_submitted_version = None;
-                    binding.uploaded_versions.fill(None);
-                    self.dirty_instances.insert(handle);
-                    self.pending_update.active_set_changed = true;
+            let binding = &mut self.bindings[id];
+            let active = binding.state == InstanceState::Active;
+            if binding.instance.world_transform != world_transform {
+                binding.instance.world_transform = world_transform;
+                binding.transform_sync.transform_version += 1;
+                if active {
+                    self.dirty_instances.insert(id);
+                    self.pending_update.transform_changed = true;
                 }
-                (InstanceState::Active, false) => {
-                    binding.state = InstanceState::Pending;
-                    binding.last_submitted_version = None;
-                    self.dirty_instances.swap_remove(&handle);
-                    self.pending_update.active_set_changed = true;
-                }
-                _ => {}
+            }
+            if binding.instance.materials != mesh.materials {
+                binding.instance.materials.clone_from(&mesh.materials);
+                self.pending_update.material_binding_changed |= active;
+            }
+            if !active && assets.mesh_is_ready(mesh.mesh) {
+                binding.state = InstanceState::Active;
+                self.dirty_instances.insert(id);
+                self.pending_update.structure_changed = true;
             }
         }
         self.pending_candidates.clear();
     }
 
-    fn register_instance(&mut self, handle: MeshInstanceHandle, instance: &Instance, source_revision: u64) {
+    fn register_instance(&mut self, handle: NodeHandle, instance: RenderInstance) {
         // 新实例先拿到稳定 slot，但初始状态保持 pending；ready gate 由 resolver 决定。
         let slot = self.free_slots.last().copied().unwrap_or_else(|| {
             let index = u32::try_from(self.ray_cast_records.len())
@@ -470,7 +458,6 @@ impl RenderInstanceTable {
             slot.validate_tlas_custom_index();
             slot
         });
-        let source = instance.clone();
         log::trace!("RenderInstanceTable: register handle={:?} stable_slot={}", handle, slot.as_u32());
         if self.free_slots.pop().is_none() {
             self.ray_cast_records.push(None);
@@ -480,18 +467,18 @@ impl RenderInstanceTable {
             InstanceBinding {
                 slot,
                 state: InstanceState::Pending,
-                source,
-                source_revision_seen: source_revision,
+                instance,
                 requires_any_hit: false,
-                current_version: 1,
-                last_submitted_transform: instance.transform,
-                last_submitted_version: None,
-                uploaded_versions: [None; FrameLabel::COUNT],
+                transform_sync: TransformSyncState {
+                    transform_version: 1,
+                    last_submitted: None,
+                    uploaded_versions: [None; FrameLabel::COUNT],
+                },
             },
         );
     }
 
-    fn retire_instance_binding(&mut self, handle: MeshInstanceHandle) -> bool {
+    fn retire_instance_binding(&mut self, handle: NodeHandle) -> bool {
         if let Some(binding) = self.bindings.get(handle) {
             log::debug!(
                 "RenderInstanceTable: retire handle={:?} stable_slot={}; reclaim delayed by FIF",
@@ -499,6 +486,7 @@ impl RenderInstanceTable {
             );
             let binding = self.bindings.remove(handle).expect("retired instance binding disappeared");
             self.dirty_instances.swap_remove(&handle);
+            self.ray_cast_records[binding.slot.as_usize()] = None;
             let was_active = binding.state == InstanceState::Active;
             self.retired_slots.push(RetiredSlot {
                 slot: binding.slot,

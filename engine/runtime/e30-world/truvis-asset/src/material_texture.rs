@@ -116,9 +116,4 @@ impl<T> TextureSlot<T> {
     pub fn new(texture: T) -> Self {
         Self { texture, transform: TextureTransform::default(), sampler: TextureSampler::default() }
     }
-
-    /// Ingest 仅替换资源身份，保留同一次引用的全部采样参数。
-    pub fn with_texture<U>(self, texture: U) -> TextureSlot<U> {
-        TextureSlot { texture, transform: self.transform, sampler: self.sampler }
-    }
 }

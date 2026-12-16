@@ -103,7 +103,6 @@ impl OfflineRenderSettings {
         OfflineSettingsAccumSignature {
             debug_channel: self.debug_channel,
             sky_sampling_mode: common_settings.sky_sampling_mode,
-            emissive_nee_enabled: common_settings.emissive_nee_enabled,
             analytic_nee_enabled: common_settings.analytic_nee_enabled,
         }
     }
@@ -113,7 +112,6 @@ impl OfflineRenderSettings {
 struct OfflineSettingsAccumSignature {
     debug_channel: PathTracingDebugChannel,
     sky_sampling_mode: SkySamplingMode,
-    emissive_nee_enabled: bool,
     analytic_nee_enabled: bool,
 }
 
@@ -391,7 +389,6 @@ impl OfflineRenderSubsystem {
         let debug_channel = self.settings.debug_channel.shader_channel();
         let sky_sampling_mode = common_settings.sky_sampling_mode.shader_mode();
         let sky_brightness = ctx.render_scene.sky_brightness(frame_label);
-        let emissive_nee_enabled = common_settings.emissive_nee_enabled;
         let analytic_nee_enabled = common_settings.analytic_nee_enabled;
 
         let single_frame_target = targets.single_frame_image(frame_label);
@@ -490,7 +487,6 @@ impl OfflineRenderSubsystem {
                         debug_channel,
                         sky_sampling_mode,
                         sky_brightness,
-                        emissive_nee_enabled,
                         analytic_nee_enabled,
                     },
                 )

@@ -182,7 +182,7 @@ void main_ray_gen()
 
         if (any(surface.emissive > 0.0))
         {
-            const float3 emission = path.add_emissive(depth, surface);
+            const float3 emission = path.add_emissive(surface);
             debug_state.record_emissive(emission);
         }
 
@@ -244,10 +244,6 @@ void main_ray_gen()
                 if (direct_lighting.light_kind == RtLightCandidate::kind_hdri())
                 {
                     debug_state.record_nee_hdri(depth, direct_lighting.contribution);
-                }
-                else if (direct_lighting.light_kind == RtLightCandidate::kind_emissive_triangle())
-                {
-                    debug_state.record_nee_emissive(depth, direct_lighting.contribution);
                 }
                 else if (RtLightCandidate::is_analytic_kind(direct_lighting.light_kind))
                 {

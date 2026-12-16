@@ -2,7 +2,7 @@
 import type { MeshId } from "./MeshId";
 
 /**
- * Instance 详情中的 CPU scene mesh 引用。
+ * Node 详情中的 CPU scene mesh 引用。
  */
 export type MeshSummaryDto = {
 /**

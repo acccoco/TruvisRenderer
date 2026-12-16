@@ -26,10 +26,6 @@ struct RtSurfaceHit
     float3 object_position;
     /// TLAS custom index 对应的稳定 instance slot。
     uint instance_id;
-    /// Instance 内的 submesh / geometry index，和 `GeometryIndex()` 语义一致。
-    uint geometry_id;
-    /// 当前命中的 submesh-local primitive index，供 emissive light record 直接寻址。
-    uint primitive_id;
     /// world-space forward/shading 法线。
     /// 按插值法线判面翻转，normal map 后未必朝向观察方向；BSDF 必须检查实际着色半球。
     float3 forward_normal;

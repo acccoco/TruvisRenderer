@@ -1,7 +1,7 @@
 import { EditorWorkspace } from './components/editor_workspace';
 import { EnvironmentInspector } from './components/environment_inspector';
 import { LightInspector } from './components/light_inspector';
-import { InstanceInspector } from './components/instance_inspector';
+import { NodeInspector } from './components/node_inspector';
 import { MaterialInspector } from './components/material_inspector';
 import { RenderViewport } from './components/render_viewport';
 import { ScenePanel } from './components/scene_panel';
@@ -45,9 +45,9 @@ export function App() {
                 details={state.details?.type === 'environment' ? state.details.value : null} status={state.detailsStatus}
                 draft={state.environmentDraft} onDraft={session.updateEnvironmentDraft} onCommit={session.commitEnvironment} desktopSky={desktopSky} />
               : <>
-                <InstanceInspector details={state.details?.type === 'instance' ? state.details.value : null} status={state.detailsStatus}
+                <NodeInspector details={state.details?.type === 'node' ? state.details.value : null} status={state.detailsStatus}
                   materialId={state.materialId} onSelectMaterial={session.selectMaterial} />
-                {state.inspectedObject?.type === 'instance' && <MaterialInspector key={state.materialId}
+                {state.inspectedObject?.type === 'node' && <MaterialInspector key={state.materialId}
                   material={session.materialDraft} dirty={Object.keys(state.materialDraft).length > 0}
                   updateDraft={updateDraft} commitMaterial={commitMaterial} />}
               </>}

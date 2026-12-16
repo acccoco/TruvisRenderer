@@ -25,8 +25,6 @@ pub enum PathTracingDebugChannel {
     NeeBounce0,
     /// 显示第 1 次 bounce 的 NEE 贡献。
     NeeBounce1,
-    /// 显示 next-event estimation 中来自自发光三角形的直接光。
-    NeeEmissive,
     /// 显示 next-event estimation 中来自 analytic light 的直接光。
     NeeAnalytic,
     /// 显示 primary surface 的粗粒度材质分类。
@@ -60,14 +58,13 @@ impl PathTracingDebugChannel {
                 | Self::BrdfHdri
                 | Self::NeeBounce0
                 | Self::NeeBounce1
-                | Self::NeeEmissive
                 | Self::NeeAnalytic
                 | Self::RestirFinalContribution
                 | Self::SharcCache
         )
     }
 
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 20] = [
         Self::Final,
         Self::ForwardNormal,
         Self::GameWorldNormal,
@@ -78,7 +75,6 @@ impl PathTracingDebugChannel {
         Self::BrdfHdri,
         Self::NeeBounce0,
         Self::NeeBounce1,
-        Self::NeeEmissive,
         Self::NeeAnalytic,
         Self::MaterialType,
         Self::DeltaMask,
@@ -103,7 +99,6 @@ impl PathTracingDebugChannel {
             Self::BrdfHdri => "from BRDF HDRI",
             Self::NeeBounce0 => "NEE bounce 0",
             Self::NeeBounce1 => "NEE bounce 1",
-            Self::NeeEmissive => "from NEE emissive",
             Self::NeeAnalytic => "from NEE analytic",
             Self::MaterialType => "material type",
             Self::DeltaMask => "delta mask",
@@ -129,8 +124,7 @@ impl PathTracingDebugChannel {
             Self::BrdfHdri => 6,
             Self::NeeBounce0 => 7,
             Self::NeeBounce1 => 8,
-            Self::NeeEmissive => 9,
-            Self::NeeAnalytic => 12,
+            Self::NeeAnalytic => 9,
             Self::MaterialType => 16,
             Self::DeltaMask => 17,
             Self::SpecularHitDistance => 18,

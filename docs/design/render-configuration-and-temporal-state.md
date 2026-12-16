@@ -87,7 +87,7 @@ clip→previous clip 与反向关系分别用当前/上一视图的 projection�
 避免对病态投影组合再次求逆放大误差；按 row-major 上传，不把任意 f32 正反串联当作精确单位变换。
 
 Runtime 在尺寸、实例集合、材质外观和 lighting 语义变化时发出通用 history invalidation。
-普通 transform 不触发该通知，但继续更新 TLAS、appearance/emissive 与 Offline 签名。
+普通 transform 不触发该通知，但继续更新 TLAS、appearance 与 Offline 签名。
 `TruvisRenderer` 分别通知 DLSS、ViewAccum 和 ReSTIR；各消费者保留自己的有效性策略。
 
 Runtime 的提示是帧内通知，不是可跨跳帧消费的持久 reset：begin_frame 会清除它。
@@ -103,7 +103,7 @@ DLSS 的唯一 pending reset 属于 `DlssSrState`。after_prepare 只合并 rese
 Streamline 成功后报告的显存预算警告仍属于 Succeeded，由 C++ evaluate 封装按 SDK 契约转换；
 警告保留日志，不因此 reset。其它失败由 adapter 直接中止录制，具体 SDK 边界见 binding 模块 README。
 
-ReSTIR 不再依赖 DLSS reset。CPU 独立检查模式、sky sampling mode、emissive/analytic NEE 开关、
+ReSTIR 不再依赖 DLSS reset。CPU 独立检查模式、sky sampling mode、analytic NEE 开关、
 连续帧、appearance/sky 版本及自己的显式 reset；采样配置随 graph 捕获，只在该帧提交返回后确认。
 配置变化也必须拒绝没有 winner key 的零估计池；SDR 后处理不进入该签名。shader 在接受池之前
 校验资源版本与有效 winner 的 class mask，并保留表面与遮挡检查。普通 transform 仍使其场景

@@ -23,7 +23,8 @@ use truvis_gfx::resources::vertex_layout::soa_3d::VertexLayoutSoA3D;
 use truvis_render_foundation::frame_label::FrameLabel;
 use truvis_asset::handle::MeshAssetHandle;
 
-use super::mesh_geometry::{MeshRenderData, RtGeometry, RtTriangleMeta};
+use super::mesh_geometry::{GpuGeometry, MeshRenderData};
+
 /// 已提交到 graphics queue、但尚未确认完成的 mesh 上传任务。
 ///
 /// 这里同时持有 staging/scratch/geometry/BLAS owner，是因为 timeline 到达前这些资源
@@ -34,8 +35,7 @@ struct SubmittedMeshUpload {
     command_buffer: GfxCommandBuffer,
     staging_buffers: Vec<GfxBuffer>,
     scratch_buffer: GfxAccelerationScratchBuffer,
-    geometries: Vec<RtGeometry>,
-    triangle_metadata: Vec<Vec<RtTriangleMeta>>,
+    geometries: Vec<GpuGeometry>,
     blas: GfxAcceleration,
     name: String,
 }
@@ -44,10 +44,9 @@ struct SubmittedMeshUpload {
 ///
 /// `GpuMeshStore` 接管该结构后，mesh 才会进入 `meshes` map，供 instance bridge
 /// 解析为 render-side 几何数据。
-struct FinishedMeshUpload {
+struct CompletedMeshUpload {
     handle: MeshAssetHandle,
-    geometries: Vec<RtGeometry>,
-    triangle_metadata: Vec<Vec<RtTriangleMeta>>,
+    geometries: Vec<GpuGeometry>,
     blas: GfxAcceleration,
     name: String,
 }
@@ -106,7 +105,6 @@ impl MeshUploadQueue {
         self.pending_uploads.try_reserve(1).expect("mesh upload pending capacity exhausted");
         let stage_count = data.submeshes.len().checked_mul(2).expect("mesh staging count overflow");
         let name = data.name.clone();
-        let mut triangle_metadata = Vec::with_capacity(data.submeshes.len());
         let mut geometries = Vec::with_capacity(data.submeshes.len());
         let mut staging_buffers = Vec::with_capacity(stage_count);
         let command_pool = self.command_pool.as_ref().expect("MeshUploadQueue used after shutdown");
@@ -140,16 +138,15 @@ impl MeshUploadQueue {
                 format!("{submesh_name}-index-stage"),
             ));
 
-            geometries.push(RtGeometry {
+            geometries.push(GpuGeometry {
                 vertex_buffer: vertex_buffer,
                 index_buffer: index_buffer,
             });
-            triangle_metadata.push(Self::build_triangle_metadata(submesh));
         }
 
         // BLAS 输入直接引用刚创建的 device-local vertex/index buffer。后续 command buffer
         // 会先完成 staging copy，再通过 barrier 保证 build 命令读取到复制后的内容。
-        let blas_inputs = geometries.iter().map(RtGeometry::get_blas_geometry_info).collect::<Vec<_>>();
+        let blas_inputs = geometries.iter().map(GpuGeometry::get_blas_geometry_info).collect::<Vec<_>>();
         let (blas, scratch_buffer) = GfxAcceleration::new_blas_for_build(
             resource_ctx,
             device_ctx,
@@ -253,7 +250,6 @@ impl MeshUploadQueue {
             staging_buffers: staging_buffers,
             scratch_buffer: scratch_buffer,
             geometries: geometries,
-            triangle_metadata,
             blas: blas,
             name,
         });
@@ -263,7 +259,7 @@ impl MeshUploadQueue {
     }
 
     /// 非阻塞推进上传队列，并将已完成资源交给 consumer。
-    fn update(&mut self, resource_ctx: GfxResourceCtx<'_>, device_ctx: GfxDeviceCtx<'_>) -> Vec<FinishedMeshUpload> {
+    fn update(&mut self, resource_ctx: GfxResourceCtx<'_>, device_ctx: GfxDeviceCtx<'_>) -> Vec<CompletedMeshUpload> {
         let _span = tracy_client::span!("MeshUploadQueue::update");
 
         let device = device_ctx.device();
@@ -282,16 +278,15 @@ impl MeshUploadQueue {
         device_ctx: GfxDeviceCtx<'_>,
         current_value: u64,
         reason: DestroyReason,
-    ) -> Vec<FinishedMeshUpload> {
+    ) -> Vec<CompletedMeshUpload> {
         let mut completed = Vec::new();
         let command_pool = self.command_pool.as_ref().expect("MeshUploadQueue command pool missing");
         while self.pending_uploads.front().is_some_and(|upload| current_value >= upload.semaphore_value) {
             let upload = self.pending_uploads.pop_front().unwrap();
             command_pool.free_command_buffers(device_ctx, vec![upload.command_buffer]);
-            completed.push(FinishedMeshUpload {
+            completed.push(CompletedMeshUpload {
                 handle: upload.handle,
                 geometries: upload.geometries,
-                triangle_metadata: upload.triangle_metadata,
                 blas: upload.blas,
                 name: upload.name,
             });
@@ -320,7 +315,7 @@ impl MeshUploadQueue {
         let timeline_semaphore = self.timeline_semaphore.take().expect("MeshUploadQueue timeline missing");
         let mut command_pool = self.command_pool.take().expect("MeshUploadQueue command pool missing");
         for upload in completed {
-            UploadedMesh::destroy_resources(
+            GpuMesh::destroy_resources(
                 upload.geometries,
                 upload.blas,
                 resource_ctx,
@@ -382,32 +377,6 @@ impl MeshUploadQueue {
 
         stage_buffer
     }
-
-    /// 从 upload-ready CPU mesh 中保留 light table 需要的最小三角形信息。
-    ///
-    /// 该函数和 vertex/index 上传同处 `MeshUploadQueue`，保证 CPU metadata 与真正提交给
-    /// GPU 的索引顺序完全一致；后续 scene sync 只通过 mesh manager 的 ready cache 读取它，
-    /// 不回到 asset hub 重新查询或复制整份 mesh。
-    fn build_triangle_metadata(data: &SubmeshData) -> Vec<RtTriangleMeta> {
-        data.indices
-            .chunks_exact(3)
-            .enumerate()
-            .map(|(primitive_id, tri)| {
-                let i0 = tri[0] as usize;
-                let i1 = tri[1] as usize;
-                let i2 = tri[2] as usize;
-                let p0 = data.positions[i0];
-                let p1 = data.positions[i1];
-                let p2 = data.positions[i2];
-                let local_area = RtTriangleMeta::area_vector([p0, p1, p2]).length();
-                RtTriangleMeta {
-                    positions: [p0, p1, p2],
-                    primitive_id: primitive_id as u32,
-                    local_area,
-                }
-            })
-            .collect()
-    }
 }
 
 impl Drop for MeshUploadQueue {
@@ -420,23 +389,22 @@ impl Drop for MeshUploadQueue {
 ///
 /// `geometries` 服务光栅化 draw 和 BLAS geometry 输入，`blas`/`blas_device_address`
 /// 服务 TLAS 构建；二者共享同一批 vertex/index buffer，避免 mesh 在 runtime 内出现两套 GPU 表示。
-struct UploadedMesh {
-    geometries: Vec<RtGeometry>,
-    triangle_metadata: Vec<Vec<RtTriangleMeta>>,
+struct GpuMesh {
+    geometries: Vec<GpuGeometry>,
     blas: GfxAcceleration,
     blas_device_address: vk::DeviceAddress,
 }
 
 struct RetiredMesh {
     handle: MeshAssetHandle,
-    mesh: UploadedMesh,
+    mesh: GpuMesh,
     retired_frame_id: u64,
 }
 
-impl UploadedMesh {
+impl GpuMesh {
     /// 已完成或已跨过退役安全点的 mesh 资源共用此回收边界。
     fn destroy_resources(
-        geometries: Vec<RtGeometry>,
+        geometries: Vec<GpuGeometry>,
         blas: GfxAcceleration,
         resource_ctx: GfxResourceCtx<'_>,
         device_ctx: GfxDeviceCtx<'_>,
@@ -457,7 +425,7 @@ impl UploadedMesh {
 ///
 /// 它把 `MeshAssetHandle` 解析为光栅化和 ray tracing 共用的 GPU 几何数据。
 pub struct GpuMeshStore {
-    meshes: SecondaryMap<MeshAssetHandle, UploadedMesh>,
+    meshes: SecondaryMap<MeshAssetHandle, GpuMesh>,
     pending_meshes: HashSet<MeshAssetHandle>,
     retired_resources: Vec<RetiredMesh>,
     upload_queue: MeshUploadQueue,
@@ -483,38 +451,37 @@ impl GpuMeshStore {
         }
     }
 
-    /// 对账 CPU mesh registry，并推进 GPU 上传/BLAS build 完成检测。
-    ///
-    /// 该方法只查询 graphics queue timeline semaphore，不等待 GPU；完成前 mesh 不会进入 resolver
-    /// 可见的 `meshes` map，因此 instance bridge 会继续把依赖它的实例保持为 pending。
-    pub fn sync_scene(
+    pub(super) fn submit_mesh(
         &mut self,
-        assets: &SlotMap<MeshAssetHandle, MeshData>,
+        handle: MeshAssetHandle,
+        data: &MeshData,
         resource_ctx: GfxResourceCtx<'_>,
         device_ctx: GfxDeviceCtx<'_>,
         queue_ctx: GfxQueueCtx<'_>,
     ) {
-        let _span = tracy_client::span!("GpuMeshStore::sync_scene");
-        self.reclaim_retired_resources(resource_ctx, device_ctx);
-
-        for (handle, data) in assets.iter() {
-            if !self.needs_upload(handle) {
-                continue;
-            }
+        if self.needs_upload(handle) {
             self.upload_queue.submit_mesh_upload(resource_ctx, device_ctx, queue_ctx, handle, data);
             self.pending_meshes.insert(handle);
         }
+    }
 
+    /// 即使本帧没有绑定，也要推进 graphics timeline、回收临时资源并发布完成的 BLAS。
+    pub(super) fn poll(
+        &mut self,
+        assets: &SlotMap<MeshAssetHandle, super::MeshRecord>,
+        resource_ctx: GfxResourceCtx<'_>,
+        device_ctx: GfxDeviceCtx<'_>,
+    ) {
+        self.reclaim_retired_resources(resource_ctx, device_ctx);
         for finished in self.upload_queue.update(resource_ctx, device_ctx) {
             let handle = finished.handle;
             let duplicate = self.meshes.contains_key(handle);
             if !assets.contains_key(handle) || duplicate {
                 if duplicate {
-                    // 日志异常时仍由 completed 队列持有；下一次同步可重新处理。
                     log::error!("GpuMeshStore: reject duplicate upload for immutable mesh {:?}", handle);
                 }
                 self.pending_meshes.remove(&handle);
-                UploadedMesh::destroy_resources(
+                GpuMesh::destroy_resources(
                     finished.geometries,
                     finished.blas,
                     resource_ctx,
@@ -552,7 +519,7 @@ impl GpuMeshStore {
     /// 按 CPU registry 的完整 membership 清理已经删除的 render-side mesh。
     ///
     /// 首期 mesh 内容不可变；这里仅处理资源生命周期，不支持同 handle 的内容替换。
-    pub fn remove_stale_meshes(&mut self, assets: &SlotMap<MeshAssetHandle, MeshData>) -> bool {
+    pub(super) fn remove_stale_meshes(&mut self, assets: &SlotMap<MeshAssetHandle, super::MeshRecord>) -> bool {
         let stale_handles = self
             .meshes
             .keys()
@@ -566,7 +533,7 @@ impl GpuMeshStore {
         true
     }
 
-    fn install_uploaded_mesh(&mut self, device_ctx: GfxDeviceCtx<'_>, finished: FinishedMeshUpload) {
+    fn install_uploaded_mesh(&mut self, device_ctx: GfxDeviceCtx<'_>, finished: CompletedMeshUpload) {
         let blas_device_address = finished.blas.device_address(device_ctx);
         // 缓存 BLAS device address，后续构建 TLAS 时无需重新查询 Vulkan handle。
         log::trace!(
@@ -578,9 +545,8 @@ impl GpuMeshStore {
 
         self.meshes.insert(
             finished.handle,
-            UploadedMesh {
+            GpuMesh {
                 geometries: finished.geometries,
-                triangle_metadata: finished.triangle_metadata,
                 blas: finished.blas,
                 blas_device_address,
             },
@@ -631,7 +597,6 @@ impl GpuMeshStore {
         let mesh = self.meshes.get(handle)?;
         Some(MeshRenderData {
             geometries: mesh.geometries.as_slice(),
-            triangle_metadata: mesh.triangle_metadata.as_slice(),
             blas_device_address: Some(mesh.blas_device_address),
         })
     }

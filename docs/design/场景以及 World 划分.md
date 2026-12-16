@@ -4,16 +4,51 @@
 
 ## 权威状态
 
-Runtime 持有一组 World 和一个设备域内共享的 `AssetSystem`。`GameWorld` 保存实例、灯光和环境的权威状态，
+Runtime 持有一组 World 和一个设备域内共享的 `AssetSystem`。`GameWorld` 保存节点、几何绑定、灯光和环境的权威状态，
 `RenderWorld` 直接借用 `&GameWorld` 与 `&AssetSystem`，产出同一个场景的 GPU 表示。资源生命周期独立于 World。
 `GpuSkyStore` 随 World 保存天空采样分布，HDRI 纹理属于共享资产。
 
-`AssetLoadService` 在后台读取和解码，返回内存数据。Runtime 的 `AssetImports` 在 update 边界消费加载结果。
-场景导入先预检 mesh、引用、材质参数、可用 slot 和外部纹理路径，通过后向 `AssetSystem` 登记资源。
+## glTF 层级与 PrefabAsset
 
-Mesh 和 Material 登记完成、引用的纹理已取得 handle 并发起或复用加载后，导入发布 `Ready` 和 `SceneData`。
-上层选择何时把 `SceneData` 实例化到 `GameWorld`。此时纹理仍可能在解码或等待 GPU 发布，材质使用下文的
-null binding。后续纹理解码失败记录在纹理自身，调用方可用原 handle 显式重试。
+`PrefabAssetHandle` 指向共享的纯 CPU 模板。加载模板不修改任何 World。上层选择放入哪个
+`GameWorld`、挂在哪个父节点下。每次放入都创建独立的运行时层级，只有实例化期间需要读取模板。
+
+```mermaid
+flowchart TD
+    File["glTF / GLB"] -->|Import| Model["内部节点描述与子资源"]
+    Model -->|Load| Prefab["PrefabAsset · 模板节点树"]
+    Model -->|登记与加载| Assets["共享 Mesh、Material、Texture"]
+    Prefab -->|Instantiate 时复制节点| World["GameWorld · 运行时节点树"]
+    Prefab -->|模板绑定| Assets
+    World -->|实例独立引用| Assets
+    World -->|实例与最终世界变换| Render["RenderWorld · 扁平渲染实例"]
+    Assets -->|Upload 与发布| Render
+```
+
+### Import 与 Load
+
+- **Import** 由 worker 读取文件和必要的 buffer，校验有序单父森林与最终几何。`ImportedModel` 保留局部矩阵、空节点和全部 scene。无 scene 时用所有无父节点组成默认根集合。FBX 沿用 Assimp 的扁平输出，每个实例成为一个根，原世界矩阵作为 local。
+- 一个 glTF mesh 生成一份 `MeshData`。每个 primitive 按原序占一个 Submesh 和一个材质槽。只有缺少材质的 primitive 才需要模型内共用的默认材质。
+- **Load** 由 `AssetImports` 在 update 消费一次 `LoadResult`。登记前检查引用、槽数、参数、路径和最终材质总数。按模型局部索引登记一次 Mesh 和 Material，把节点的局部绑定解析为共享资产句柄。放弃临时索引表后，只有 `PrefabRecord.load` 持有 `LoadState<PrefabData>`。
+- 模型按规范路径查重。纹理按外部路径或内嵌图片来源与颜色空间查重。模型中的全部材质引用都会发起或复用解码。重复请求返回原句柄或已有错误，共享材质的运行时编辑得以保留。
+- `Ready` 表示可以读取节点和放入 World。纹理解码与 GPU 发布独立完成。必要数据错误阻止整包登记，可选贴图失败保留空绑定。失败记录不自动重试。
+
+### Instantiate 与所有权
+
+1. 上层临时借用 `&PrefabData`，选择默认 scene、指定 scene 或单个子树。默认 scene 未指定时取第一项。模板内的 `NodeId` 只用来索引这份节点表。
+2. `GameWorld::instantiate` 先检查目标父节点、全部选中绑定和变换。每个根取 `placement * original_local`，后代保留原 local。父节点世界矩阵参与预检。非法输入不会写入任何节点。
+3. 按原顺序建根，栈中携带新父句柄并逆序压入子节点。返回根的 `NodeHandle` 列表。`nodes` 和可选的 `mesh_instances` 使用同一个键，每个节点至多有一个 `MeshBinding`。
+4. 借用结束后，World 只持有自己的层级、矩阵和资产句柄。节点可独立改绑或卸下几何。编辑共享材质会影响所有引用它的节点。模板、资产常驻，首期不做反向同步、自动卸载和重载。
+
+### 从节点层级到渲染实例
+
+层级中以节点的局部变换为权威状态。World 按 `world = parent_world * local` 计算世界矩阵，
+编辑前检查整棵受影响子树，成功后立即更新世界矩阵。挂在节点上的 Mesh 实例使用派生的世界矩阵，
+仍需满足有限、仿射且可求逆的约束。[编辑器](Editor%20规范.md)和 Gizmo 的修改也必须写回节点。
+
+`RenderWorld` 按节点句柄读取扁平的最终变换和资产绑定，复用下文的就绪、对账和历史规则。
+例如同一个汽车模板放入两次，移动第一辆车的空轮组节点只影响它的轮子。放入结束后，
+两辆车也能继续独立编辑和渲染，引用相同轮胎 Mesh 的实例仍共享几何和 BLAS。
 
 ## 身份、材质表和就绪
 
@@ -28,18 +63,19 @@ null binding。后续纹理解码失败记录在纹理自身，调用方可用�
 
 ## 最终状态对账
 
-GameWorld 的变更批次只保存去重后的 generational instance handle，包括删除的旧 handle。
-RenderWorld 接管整个批次并查询最终状态，初次建立时读取完整 membership。
-后续主动查询等待实例的 mesh readiness，以及实际可见材质的外观和发光版本。
-coverage 的最终 any-hit 要求由活跃实例的材质参数计算。资源 owner 的发布和场景准备各自在其 owner 内确认。
+`GameWorld::changed_instances` 只交付去重后的 `NodeHandle`，包括删除前的旧 generation。
+`RenderInstanceTable` 首次扫描所有绑定，之后合并变更和已就绪的等待项。先撤下删除、卸下和换 Mesh 的旧实例，
+再按最终 Mesh、世界矩阵及材质序列对账。两次 prepare 之间改回原值时，保留原 slot 和运动历史。
 
-已产生的实例变更保留到快照交付。上传、TLAS、发光表和历史的失效状态一旦观察到就写入对应 owner，
-FIF 副本和语义版本分别确认。MaterialSlotTable 在实例成员、绑定或布局变化时重写。
+`InstanceChanges` 区分结构、变换、材质绑定和实例汇总后的 Any-Hit 需求。结构或绑定变化更新间接表。
+结构、变换或 Any-Hit 需求变化才使 TLAS 失效。各 World 只观察活跃材质的 `render_revision`。
+共享颜色、发光和实际纹理绑定变化会刷新外观历史。单改 cutoff 无需重建 TLAS。
 
 ## Prepare 顺序
 
 1. update 应用加载完成和上层编辑，GameWorld 收集变更身份。
-2. Runtime 推进共享 transfer queue 和 mesh graphics timeline，纹理发布由 AssetSystem 接收，
+2. AssetSystem 从全部节点绑定及当前天空提交实际需要的几何和贴图，已发布或在途的资源直接复用。模板本身无需上传。
+   即使没有新增绑定，Runtime 也继续推进共享 transfer queue 和 mesh graphics timeline，纹理发布由 AssetSystem 接收，
    天空分布完成由 RenderWorld 接收。
 3. Runtime 更新 bindless descriptor，录制当前 FIF 的 MaterialTable dirty rows。
 4. RenderWorld 查询 GameWorld 和 AssetSystem，准备场景各表、TLAS、draw cache 和 scene root。
@@ -59,7 +95,7 @@ FIF 副本和语义版本分别确认。MaterialSlotTable 在实例成员、绑�
 `RenderInstanceTable` 只在最终 transform 改变时推进实例版本。dirty 集合保存尚需运动历史或 FIF
 同步的 Active 身份；各副本记录上传的 current/previous 版本对。常规上传仅写不匹配的
 `model/inv_model` 或 `prev_model`，不比较 staging 矩阵，不复制完整 instance 表。
-结构 revision 仅控制集合、绑定布局与容量变化的完整上传；transform 仍更新 TLAS、emissive 和累计签名。
+结构 revision 仅控制集合、绑定布局与容量变化的完整上传；transform 仍更新 TLAS 和累计签名。
 
 上传 submit 返回只确认 GPU 副本版本；主视图 render submit 返回才推进上一渲染帧 transform。
 矩阵准备结果先由调用者持有，copy/barrier 完整录制后才移交 table；提交确认必须匹配
@@ -77,6 +113,9 @@ scene revision。后续准备中断时新 pair 仍有 owner，成功确认只清
 
 ## 实现入口
 
+- [Prefab 数据结构](../../engine/runtime/e30-world/truvis-asset/src/prefab.rs)
+- [AssetImports](../../engine/runtime/e40-render/truvis-render-runtime/src/asset_imports.rs)
+- [节点放入与编辑](../../engine/runtime/e30-world/truvis-world/src/game_world/nodes.rs)
 - [GameWorld](../../engine/runtime/e30-world/truvis-world/src/game_world.rs)
 - [AssetSystem](../../engine/runtime/e40-render/truvis-render-runtime/src/asset_system.rs)
 - [MaterialTable](../../engine/runtime/e40-render/truvis-render-runtime/src/asset_system/material_table.rs)
@@ -88,15 +127,9 @@ GPU 同步只发生在各自的 Runtime phase。
 
 ## 版本语义
 
-以下版本各自表达不同事件：
-
-- handle generation：CPU slot identity 是否仍有效；
-- source revision：CPU asset/material/instance 内容变化；
-- published revision：GPU manager 已发布的 shader-visible 版本；
-- per-FIF uploaded revision：当前 frame label 副本是否追平；
-- TLAS/appearance version：局部 GPU 结构是否需要重建。
-
-把它们压成单一 dirty counter 会丢失异步和 FIF 语义，因此同步代码应保留各自 owner。
+CPU 句柄的 generation 防止槽位复用后旧引用命中新对象。编辑器使用 World 编辑版本与资产登记和编辑版本之和，
+贴图解码与发布不推进该版本。渲染端按最终值维护材质、变换、TLAS 和外观版本。
+每份 FIF 的已上传版本与上次主视图提交的历史分别确认。
 
 ## 变更检查
 

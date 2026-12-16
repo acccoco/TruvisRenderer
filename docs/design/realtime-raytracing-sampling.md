@@ -39,7 +39,7 @@ primary 输出只写一次，后续 bounce 不能覆盖 camera primary 的深度
 
 ## 统一 Light Candidate
 
-HDRI、emissive triangle 和 analytic light 进入同一候选抽样入口。candidate 至少表达方向、距离、radiance、solid-angle PDF 和 shadow ray。
+HDRI 和 analytic light 进入同一候选抽样入口。candidate 至少表达方向、距离、radiance、solid-angle PDF 和 shadow ray。
 
 class 选择概率必须乘入对外 PDF，使 `P(class) * P(sample | class)` 与 BRDF PDF 处于相同 solid-angle 度量。visibility 只判断遮挡，不执行普通 closest-hit shading；alpha mask 仍使用与材质路径一致的 alpha test。
 
@@ -129,7 +129,7 @@ handedness 乘 model determinant 的符号。authored tangent 使用原方向；
 
 surface origin offset、shadow ray TMax、RT TMin/TMax 和 SHARC position bias 是不同语义，不能用同一个 epsilon 替代。世界量纲和 PDF 度量必须保持一致。
 
-throughput 只传播 BSDF 等实际积分权重，不把 AO 或 debug 值混入 path state。emissive hit 与 emissive NEE 使用相同 light PDF 语义，避免 MIS 概率不闭合。
+throughput 只传播 BSDF 等实际积分权重，不把 AO 或 debug 值混入 path state。路径命中表面时直接累加 `throughput * surface.emissive`。
 
 ### 当前反射模型与 NDF 采样
 
@@ -226,9 +226,9 @@ initial 仍输出 M=1；未采样、不合格或拒绝的来源才没有候选�
 但不重建其候选；校正时仍在它的 source surface 上评估最终 winner，计入对应 target×M。
 否则复用会条件化到“至少采到一个正贡献候选”，造成偏差。final shade 仍只接受有效 winner。
 采样配置改变时必须拒绝整个历史池，包括没有 key 的零估计池；CPU 以实际提交帧的模式、
-sky sampling mode 和 emissive/analytic NEE 开关判断连续性。有效 winner 的 class mask
+sky sampling mode 和 analytic NEE 开关判断连续性。有效 winner 的 class mask
 还须在 shader 接受池之前匹配当前策略，不能只在重建失败后返回零 target 却继续累加旧 M。
-光源集合/分布变化由 sky、emissive、analytic 版本拒绝，零估计池也携带并检查这三个版本。
+光源集合/分布变化由 sky 与 analytic 版本拒绝，零估计池也携带并检查这两个版本。
 有限零归一化结果保留 M 并清除 winner；非法统计不作为零估计接收。history cap 不把 M=0
 抬高到 1；spatial 的 8/16 候选选择按候选池 M 判断，不按是否存在 winner 判断。
 零估计没有可老化的 sample identity，输出 source_age=0；有效 winner 仍保留原年龄限制。
@@ -242,8 +242,7 @@ sky sampling mode 和 emissive/analytic NEE 开关判断连续性。有效 winne
 GPU FTZ 仍限制极小概率。这个范围取舍会丢失极端 HDR/低 PDF 的贡献，不能宣称完整复用
 无偏或任意 HDR 范围正确；必须结合无复用参考和多帧统计验收。
 
-有限光源 key 保存 light-side 点，`J_x=light_cos_x/distance_x²=dω_x/dA`；emissive 使用
-绝对光源余弦，单面矩形和可见球面使用正余弦，HDRI 方向 key 的 J 比为 1。距离与余弦
+有限光源 key 保存 light-side 点，`J_x=light_cos_x/distance_x²=dω_x/dA`。单面矩形和可见球面使用正余弦，HDRI 方向 key 的 J 比为 1。距离与余弦
 来自未偏移的几何连接，不使用 shadow ray 的偏移长度。有限大小的 point/spot sphere
 也必须转换；不能把它们当作零面积 delta point light。
 竞争把来源的立体角 inverse PDF 乘 J_current/J_source；校正将最终 winner 在各来源上的
@@ -291,14 +290,14 @@ current 导入保持 GENERAL，并声明先前 RT storage 读写，交现有 gra
 reservoir 继续用 push set，surface 不占全局 bindless slot。设备需容纳 global、RT、SHARC、
 surface 共六个 set；RT 构造前检查该上限。每 FIF 新增 16 字节/像素的几何法线图像。
 
-resize、mode、sky/emissive/analytic version 变化会阻止旧 reservoir 继续复用。ReSTIR debug channel 只表达 ReSTIR 结果，不反向污染普通 NEE debug channel。
+resize、mode、sky/analytic version 变化会阻止旧 reservoir 继续复用。ReSTIR debug channel 只表达 ReSTIR 结果，不反向污染普通 NEE debug channel。
 
 temporal history 先推进 source_age，再统一执行 age<=8 的复用判断；过期来源不进入竞争、
 M 或 piSum。禁止先按旧年龄接受、再只从 winner 竞争中排除，留下不对应任何 proposal 的分母。
 
 ## Debug 边界
 
-surface-only debug 可以在当前事件后早退，减少不必要 path。`NeeHdri`、`NeeEmissive`、`NeeAnalytic` 描述普通 NEE 观测；ReSTIR final contribution 使用独立语义。
+surface-only debug 可以在当前事件后早退，减少不必要 path。`NeeHdri`、`NeeAnalytic` 描述普通 NEE 观测；ReSTIR final contribution 使用独立语义。
 
 debug mode、sky brightness 和 NEE 开关是 pass-local 控制，不改变 Runtime-owned target 尺寸、DLSS feature 或 RenderWorld asset sync。
 
@@ -341,41 +340,26 @@ EnvMap 在选中 cell 内按球面积均匀生成方向：极区以距最近极�
 连续随机槽相关性，以及极端 HDR 比值使 f32 PDF/alias 阈值下溢的支持域仍待联合评估；
 不能用任意 epsilon 或单个零 cell 的 uniform fallback 掩盖这些偏差。
 
-emissive triangle table 由 RenderWorld 在 prepare 产出 active render data 后构建。alias table 只包含有效面积和正 power record；材质变化、mesh readiness、instance transform 或绑定变化必须使 table 重新准备。
+统一直接光入口只在 HDRI 与解析光源之间选择。解析光源关闭或为空时，HDRI 类概率为 1，
+否则两类各占 1/2。初采样、ReSTIR key 重建与环境 miss 的 MIS 都使用同一类概率。
+解析光源没有可命中的几何，不与 BSDF 续路竞争。ReSTIR D 保存 sky 版本、analytic 版本、key 有效位和零填充。
 
-CPU 元数据与 world light table 共用 RtTriangleMeta 的 f64 面积向量计算；先扩展顶点再相减，
-局部面积也以 f64 保留，避免小局部三角形在 instance 放大前被误判退化。GPU 面积仍为 f32：
-下溢为零或超过其范围的世界面积保留原 primitive 记录、零 select_pdf，不进入 alias。
-这不恢复 f32 顶点/世界变换已丢失的精度，也不保证这些尺度可由 BLAS 或 shader 正确追踪。
+自发光表面只通过相机或后续路径命中贡献发射。普通材质累加后继续散射，纯发光材质在累加后终止。
+此处没有竞争采样策略，发射贡献取完整权重。小面积高亮光源的间接照明可能需要更多样本。
+参考本地 PBRT v4 `b4ce9687e6c695f5582997c61b0c66cf064bdb4a` 的 `SimplePathIntegrator::Li`
+在未采样光源时处理命中发射的分支。这里只对几何发射采用该分支，保留天空的独立 MIS。
 
-emissive hit 的 light PDF 通过 instance、geometry、primitive identity 反查 table；它与 NEE candidate 使用同一 class probability，避免 BRDF-hit 竞争概率缺失。
-表中可包含带 emissive factor 的普通 Surface/Transmission，命中查询按 base map/record 判定，
-不能限定纯 EMISSIVE 光学类别；该类别只决定是否继续反射/透射，不决定 emission 是否被 NEE 抽样。
-
-Emissive 的 NEE 和命中竞争 PDF 都使用未偏移的表面顶点连接：距离与光源余弦来自同一
-连接向量。主路径与 SHARC Update 在 BSDF 续路时保存上一表面位置；traversal 的 hit_t
-从数值偏移后的 origin 起算，不能代替此距离。该状态只在 shader 局部存在，不进入共享 ABI。
-Origin offset 对实际追踪方向/命中位置的扰动仍是数值近似，不能由 PDF 端点一致推出完整估计器无偏。
-
-共同的面积换算令 `s=distance*sqrt(select_pdf)/sqrt(area)`，再计算 `s*(s/light_cos)`，
-避免中间 select_pdf/area 超出 f32 范围而最终密度本可表示。非有限输入、现有掠射 guard
-及不可表示的最终密度在 sample/hit 查询中共同返回零；丢弃候选不重归一化其余 proposal。
-参考 PBRT 同一 commit 的 `Triangle::Sample/PDF` 面积分支及 Inf 拒绝配对，采用现有三角形
-均匀面积策略而非其球面三角形混合策略。此处不处理 GPU FTZ 或浮点随机网格的完整支持域。
+矩形面积换算令 `s = distance * sqrt(select_pdf) / sqrt(area)`，再计算 `s * (s / light_cos)`。
+初采样和重建共同拒绝非有限输入、掠射退化和不可表示的密度。
 
 矩形光源的新采样与 key 重建共用候选构造：半轴先缩放求法线，面积使用实际正有限值，
 不以固定面积下限代替退化判断；连接按 `(center-surface.position)+u*half_u+v*half_v`
-计算，避免小矩形局部偏移被大世界坐标吞掉。与 emissive 共用面积到立体角换算，但保留
-单面有符号余弦；key 的 UV 必须有限且位于 [-1,1]。class 概率仍在类内采样之后只乘一次。
+计算，避免小矩形局部偏移被大世界坐标吞掉。面积到立体角换算保留单面有符号余弦；key 的 UV 必须有限且位于 [-1,1]。class 概率仍在类内采样之后只乘一次。
 该计算不能恢复输入半轴/中心已丢失的精度，也不扩展 CPU 输入、BLAS 或可追踪尺度的保证。
 
-Emissive 采样与重建共用两端偏移的 visibility 连接：起点按表面几何法线推出，终点按光源
-三角形法线向起点侧推出，再从两点计算单位方向和长度。偏移已跨过目标或区间反向时丢弃候选；
-不将阴影线的偏移方向/距离写回 BSDF 或 PDF。参考上述 PBRT commit 的 `ray.h::SpawnRayTo`
-双表面版本，偏移算法仍复用本项目实现，不引入其非单位 ray 或误差区间类型。
 Analytic light 的有限连接从偏移起点重新指向原采样目标，以相对向量
 `light_dir*distance-(offset_origin-surface.position)` 计算方向与长度；目标不在 TLAS，
-因此不施加发光三角形的目标表面偏移。非有限、过短或起点已越过目标的区间按空候选拒绝。
+因此只偏移起点。非有限、过短或起点已越过目标的区间按空候选拒绝。
 HDRI 保留无限方向语义。当前偏移与连接仍不构成任意尺度的浮点误差保证。
 
 ## 结果边界

@@ -183,8 +183,6 @@ pub struct RealtimeRtPassData {
     pub sky_sampling_mode: u32,
     /// sky radiance 倍率；只缩放光照能量，不改变 importance sampling 的 PDF。
     pub sky_brightness: f32,
-    /// 是否启用自发光三角形 NEE。
-    pub emissive_nee_enabled: bool,
     /// 是否启用 analytic light NEE。
     pub analytic_nee_enabled: bool,
     /// Primary ReSTIR DI shader 模式。
@@ -1100,7 +1098,6 @@ impl RealtimeRtPass {
             channel: pass_data.debug_channel,
             sky_sampling_mode: pass_data.sky_sampling_mode,
             sky_brightness: pass_data.sky_brightness,
-            emissive_nee_enabled: u32::from(pass_data.emissive_nee_enabled),
             analytic_nee_enabled: u32::from(pass_data.analytic_nee_enabled),
             restir_di_mode: pass_data.restir_di_mode,
             restir_di_phase: RESTIR_DI_PHASE_PATH,
@@ -1109,7 +1106,6 @@ impl RealtimeRtPass {
             sharc_phase: SHARC_PHASE_NONE,
             sharc_capacity: pass_data.sharc_capacity,
             sharc_scene_scale: pass_data.sharc_scene_scale,
-            _padding_0: 0,
             restir_history_jitter_delta: gpu::Float2 {
                 x: pass_data.restir_history_jitter_delta[0],
                 y: pass_data.restir_history_jitter_delta[1],
@@ -1272,7 +1268,6 @@ pub struct RealtimeRtRgPass<'a> {
     pub debug_channel: u32,
     pub sky_sampling_mode: u32,
     pub sky_brightness: f32,
-    pub emissive_nee_enabled: bool,
     pub analytic_nee_enabled: bool,
     pub restir_di_mode: u32,
     pub restir_history_valid: bool,
@@ -1371,7 +1366,6 @@ impl RgPass for RealtimeRtRgPass<'_> {
                 debug_channel: self.debug_channel,
                 sky_sampling_mode: self.sky_sampling_mode,
                 sky_brightness: self.sky_brightness,
-                emissive_nee_enabled: self.emissive_nee_enabled,
                 analytic_nee_enabled: self.analytic_nee_enabled,
                 restir_di_mode: self.restir_di_mode,
                 restir_history_valid: self.restir_history_valid,

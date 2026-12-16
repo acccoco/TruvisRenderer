@@ -1,17 +1,13 @@
-use truvis_asset::handle::TextureColorSpace;
-use truvis_path::TruvisPath;
-use truvis_shader_binding::gpu;
-use truvis_render_runtime::asset_imports::AssetImports;
-use truvis_render_runtime::asset_system::AssetSystem;
-use truvis_world::GameWorld;
-use truvis_world::components::instance::Instance;
-use truvis_asset::handle::{CoverageMode, MaterialClass};
+use renderer_kit::camera::Camera;
+use truvis_asset::handle::{CoverageMode, MaterialAssetHandle, MaterialClass, MeshAssetHandle, TextureColorSpace};
 use truvis_asset::material::MaterialData;
 use truvis_asset::material_texture::{TextureChannel, TextureSlot};
-use truvis_asset::handle::{MaterialAssetHandle, MeshAssetHandle};
+use truvis_path::TruvisPath;
+use truvis_render_runtime::asset_imports::AssetImports;
+use truvis_render_runtime::asset_system::AssetSystem;
+use truvis_shader_binding::gpu;
+use truvis_world::GameWorld;
 use truvis_world::procedural_mesh::ProceduralMeshKind;
-
-use renderer_kit::camera::Camera;
 
 use super::MaterialSamples;
 
@@ -181,12 +177,7 @@ impl ManualScene {
         name: String,
         transform: glam::Mat4,
     ) {
-        super::SceneInitializer::spawn(world, assets, Instance {
-                name: name.clone(),
-                mesh,
-                materials: vec![material],
-                transform,
-            })
+        super::SceneInitializer::spawn(world, assets, name.clone(), mesh, material, transform)
             .unwrap_or_else(|error| panic!("failed to register manual instance '{name}': {error}"));
     }
 

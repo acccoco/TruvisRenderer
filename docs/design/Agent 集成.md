@@ -23,8 +23,8 @@ stateless Streamable HTTP service 挂载单一 `/mcp` endpoint。HTTP handler �
 - 请求入队成功只表示 channel 接受；oneshot response 表示 RenderThread 已完成该次 CPU query/mutation。
 - `scene_version` 是 CPU scene 语义版本；asset ready、GPU visible 和最终像素完成需要后续阶段的独立状态。
 
-第一阶段支持 scene summary、对象分页、instance/material 查询，transform/material mutation，以及 scene
-import/status。opaque ID 只编码 session 内 CPU runtime identity；不暴露 SlotMap index、GPU slot、Vulkan
+第一阶段支持 scene summary、对象分页、节点和材质查询、变换和共享材质修改，以及 Prefab 加载、查询和放入。
+opaque ID 只编码 session 内 CPU runtime identity；不暴露 SlotMap index、GPU slot、Vulkan
 handle 或内部路径结构。写请求可携带 `expected_scene_version`，版本冲突在 mutation 前拒绝。
 
 版本检查与 mutation 在同一次 RenderThread 请求处理中完成；携带同一旧版本的两个写请求，
@@ -32,11 +32,10 @@ handle 或内部路径结构。写请求可携带 `expected_scene_version`，版
 不提供旧草稿冲突检测。预算只在请求之间检查，不能限制单次同步任务的耗时；丢弃 reply
 或断开调用方等待不撤销已经入队的命令。
 
-import accepted 表示已获得导入 ID。状态 `ready` 表示导入已完成资产登记，可以交付场景描述，详见
-[场景以及 World 划分](场景以及%20World%20划分.md)。贴图可随后发布。场景实例化由上层发起，
-第一阶段 Automation 的导入接口负责提交请求和查询状态。不存在或 generation 不匹配的 import ID 返回
-`StaleObject`。场景导入失败返回状态 `failed` 和错误文本。`AssetImports` 将导入记录保留到 Runtime 销毁。
-释放策略需要同时定义查询和重复实例化的生命周期，不能按一次状态读取自动回收。
+`truvis_load_prefab` 返回 `prefab_id`。`truvis_get_prefab_status` 与 `truvis://assets/prefabs/{prefab_id}`
+查询同一份资产记录，`ready` 时可读节点和 scene 根，`failed` 时返回错误文本。详情见
+[场景以及 World 划分](场景以及%20World%20划分.md)。`truvis_instantiate_prefab` 可指定 scene 或子树、父节点和放入变换，
+返回新建的根节点 ID。模板仍可重复放入，不能按一次状态读取自动回收。
 
 ## HTTP 安全与协议
 

@@ -31,7 +31,9 @@ SHARC targets 由 Renderer-owned subsystem 持有，属于世界空间持久资�
 
 当 cache 参数或资源尺寸变化时，必须由 subsystem 决定清理或拒绝旧历史。Runtime 只提供通用资源、phase 和 shutdown Ctx。
 
-当前签名只包含有限正数 scene scale、sky sampling mode、emissive NEE 和 analytic NEE。
+当前签名只包含有限正数 scene scale、sky sampling mode 和 analytic NEE。
+主路径在查询缓存前已累加本地发射。更新路径通过 `SharcUpdateMiss` 把完整发射传给先前顶点，
+本顶点只缓存反射贡献。天空 miss 仍使用与主路径相同的 MIS 权重。
 这些配置变化时，在 Update 前清零三个 live cache。签名只随 queue submit 正常返回确认，
 丢弃建图不能消耗 reset；这不是 GPU 完成或未知提交失败恢复凭据。
 

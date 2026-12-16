@@ -179,7 +179,7 @@ impl TruvisOverlayUi {
             }
             Some(RayCastResult::Hit(hit)) => {
                 ui.text("Result: Hit");
-                ui.text(format!("Instance: {:?}", hit.instance));
+                ui.text(format!("Node: {:?}", hit.node));
                 ui.text(format!("Mesh: {:?}", hit.mesh));
                 ui.text(format!("Material: {:?}", hit.material));
                 ui.text(format!("Submesh: {}", hit.submesh_index));

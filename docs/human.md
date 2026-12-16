@@ -27,3 +27,11 @@
   当作没有 Texture 处理。
 - 由 ResourceSystem 负责每帧检查等待 Texture 的 Material，并且在 Texture 准备好后，
   将 Texture 对应的 slot 更新到 MaterialTable 中
+
+## 资源加载的分层
+
+可以将资源加载分为 import, load 和 upload 三个逻辑层次
+
+- Import（导入）：解决资源格式问题。将外部资源转换为引擎内部能够理解的数据，可以保存在内存中，也可以持久化到磁盘。
+- Load（加载）：解决 CPU 数据驻留问题。可以从磁盘读取内部资源，也可以直接接管 Import 产生的内存数据。
+- Upload（上传）：解决 GPU 数据驻留问题。将 CPU 数据转换为 GPU 可使用的资源表示。

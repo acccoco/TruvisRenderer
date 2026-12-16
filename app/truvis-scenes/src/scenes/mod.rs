@@ -2,16 +2,13 @@ mod cornell;
 mod manual;
 mod sponza;
 
-use truvis_asset::handle::LoadStatus;
-use truvis_world::GameWorld;
-use truvis_world::components::instance::Instance;
-use truvis_asset::handle::{CoverageMode, MaterialClass};
-use truvis_asset::material::MaterialData;
-use truvis_asset::handle::MaterialAssetHandle;
-use truvis_render_runtime::asset_imports::{AssetImports, SceneImportHandle};
-use truvis_render_runtime::asset_system::AssetSystem;
-
 use renderer_kit::camera::Camera;
+use truvis_asset::handle::{CoverageMode, LoadState, MaterialAssetHandle, MaterialClass, MeshAssetHandle, PrefabAssetHandle};
+use truvis_asset::material::MaterialData;
+use truvis_asset::prefab::{MeshBinding, PrefabSelection};
+use truvis_render_runtime::asset_imports::AssetImports;
+use truvis_render_runtime::asset_system::AssetSystem;
+use truvis_world::GameWorld;
 
 /// App 启动时选择的固定场景预设。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -32,14 +29,6 @@ impl InitialScene {
         }
     }
 
-    fn source_path(self) -> &'static str {
-        match self {
-            Self::Manual => "<procedural>",
-            Self::Sponza => sponza::SponzaScene::IMPORT_PATH,
-            Self::Cornell => cornell::CornellScene::IMPORT_PATH,
-        }
-    }
-
     pub fn name(self) -> &'static str {
         match self {
             Self::Manual => "manual",
@@ -52,85 +41,65 @@ impl InitialScene {
 /// 场景初始化和异步导入状态的唯一 owner。
 ///
 /// `GameWorld` 仍然拥有最终 CPU scene；本类型只保存启动预设和一个待收敛的
-/// import handle，不保存 GPU 资源、Runtime 或跨线程状态。
+/// Prefab handle，不保存 GPU 资源、Runtime 或跨线程状态。
 pub struct SceneInitializer {
     preset: InitialScene,
-    pending_scene_import: Option<SceneImportHandle>,
+    pending_prefab: Option<PrefabAssetHandle>,
 }
 
 impl SceneInitializer {
     pub fn new(preset: InitialScene) -> Self {
         Self {
             preset,
-            pending_scene_import: None,
+            pending_prefab: None,
         }
     }
 
-    /// 只在 Renderer init 调用一次；后续导入收敛由 update 完成。
-    /// 把已登记的资产组合成实例；World 接收该 mesh 的固定 submesh 数量。
-    fn spawn(world: &mut GameWorld, assets: &AssetSystem, instance: Instance) -> anyhow::Result<()> {
-        let mesh = assets.mesh_data(instance.mesh).ok_or_else(|| anyhow::anyhow!("missing mesh asset"))?;
-        anyhow::ensure!(instance.materials.iter().all(|&material| assets.material_data(material).is_some()), "missing material asset");
-        world.create_mesh_instance(instance, mesh.submesh_count())?;
+    /// 程序化预设复用层级和绑定写入口。
+    fn spawn(
+        world: &mut GameWorld,
+        assets: &AssetSystem,
+        name: String,
+        mesh: MeshAssetHandle,
+        material: MaterialAssetHandle,
+        local: glam::Mat4,
+    ) -> anyhow::Result<()> {
+        let binding = MeshBinding {
+            mesh,
+            materials: vec![material],
+        };
+        assets.validate_binding(&binding).map_err(anyhow::Error::msg)?;
+        let node = world.create_node(name, None, local)?;
+        world.set_mesh(node, binding, 1)?;
         Ok(())
     }
 
     pub fn initialize(&mut self, world: &mut GameWorld, assets: &mut AssetSystem, imports: &mut AssetImports, camera: &mut Camera) {
-        self.pending_scene_import = match self.preset {
+        self.pending_prefab = match self.preset {
             InitialScene::Manual => {
                 manual::ManualScene::initialize(world, assets, imports, camera);
                 None
             }
             InitialScene::Sponza => Some(sponza::SponzaScene::initialize(world, assets, imports, camera)),
-            InitialScene::Cornell => Some(cornell::CornellScene::initialize(world, imports, camera)),
+            InitialScene::Cornell => Some(cornell::CornellScene::initialize(world, assets, imports, camera)),
         };
     }
 
-    /// prepare 前收敛导入；成功或失败均结束等待，避免重复创建实例或逐帧报错。
-    pub fn update(&mut self, world: &mut GameWorld, assets: &AssetSystem, imports: &AssetImports) {
-        let Some(handle) = self.pending_scene_import else {
+    /// 模板只借用到放入结束，加载错误由资产表报告一次。
+    pub fn update(&mut self, world: &mut GameWorld, assets: &AssetSystem) {
+        let Some(id) = self.pending_prefab else { return };
+        let record = assets.prefab(id).expect("missing preset prefab");
+        if matches!(record.load, LoadState::Loading) {
             return;
-        };
-
-        match imports.scene_import_status(handle) {
-            Some(LoadStatus::Unloaded | LoadStatus::Loading) => {}
-            Some(LoadStatus::Failed) => {
-                // 先结束等待，诊断 unwind 后也不能再次消费同一个终态结果。
-                self.pending_scene_import = None;
-                let error = imports.scene_import_error(handle).unwrap_or("unknown scene import error");
-                log::error!("failed to load {} scene ({}): {error}", self.preset.name(), self.preset.source_path());
-            }
-            Some(LoadStatus::Ready) => {
-                // 一次性领取实例化工作；后续失败保留已创建前缀，不在下一帧重放。
-                self.pending_scene_import = None;
-                let Some(scene_data) = imports.scene_data(handle).cloned() else {
-                    log::error!(
-                        "{} scene ({}) import became ready without scene data",
-                        self.preset.name(),
-                        self.preset.source_path()
-                    );
-                    return;
-                };
-
-                for object in scene_data.objects {
-                    if let Err(error) = Self::spawn(world, assets, Instance {
-                        name: object.name,
-                        mesh: object.mesh,
-                        materials: object.materials,
-                        transform: object.transform,
-                    }) {
-                        log::error!(
-                            "failed to register {} scene instance ({}): {error}",
-                            self.preset.name(),
-                            self.preset.source_path()
-                        );
-                        break;
-                    }
-                }
-            }
-            None => {
-                self.pending_scene_import = None;
-                log::error!("{} scene import handle became stale", self.preset.name());
+        }
+        self.pending_prefab = None;
+        if let LoadState::Ready(data) = &record.load {
+            if let Err(error) =
+                world.instantiate(data, PrefabSelection::Default, None, glam::Mat4::IDENTITY, |binding| {
+                    assets.validate_binding(binding)
+                })
+            {
+                log::error!("failed to instantiate {}: {error}", self.preset.name());
             }
         }
     }

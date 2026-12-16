@@ -10,8 +10,6 @@ pub use renderer_render_passes::post_process::settings::{
 pub struct PathTracingCommonSettings {
     /// HDRI / sky 直接光采样模式。
     pub sky_sampling_mode: SkySamplingMode,
-    /// 是否额外启用自发光三角形 NEE。
-    pub emissive_nee_enabled: bool,
     /// 是否额外启用 analytic light NEE。
     pub analytic_nee_enabled: bool,
     /// SDR 输出路径的曝光、调色、显示映射与 dithering 参数。
@@ -22,7 +20,6 @@ impl Default for PathTracingCommonSettings {
     fn default() -> Self {
         Self {
             sky_sampling_mode: SkySamplingMode::Importance,
-            emissive_nee_enabled: true,
             analytic_nee_enabled: true,
             post_process: SdrPostProcessSettings::default(),
         }

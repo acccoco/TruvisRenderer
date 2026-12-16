@@ -3,14 +3,14 @@ use std::collections::{HashSet, VecDeque};
 use ash::vk;
 use slotmap::{SecondaryMap, SlotMap};
 
+use truvis_asset::handle::{LoadState, TextureAssetHandle};
 use truvis_gfx::gfx::{GfxDeviceCtx, GfxQueueCtx, GfxResourceCtx};
 use truvis_gfx::resources::image::GfxImage;
 use truvis_gfx::resources::image_view::GfxImageViewDesc;
 use truvis_gfx::resources::lifecycle::DestroyReason;
 use truvis_render_foundation::handles::{GfxImageHandle, GfxImageViewHandle};
-use crate::asset_system::TextureRecord;
-use truvis_asset::handle::TextureAssetHandle;
 
+use crate::asset_system::TextureRecord;
 use crate::bindings::bindless_manager::BindlessSrvHandle;
 use crate::bindings::shader_binding_system::ShaderBindingSystem;
 use crate::resources::gpu_asset_upload_queue::{CompletedTextureUpload, GpuAssetUploadQueue};
@@ -21,7 +21,7 @@ use crate::resources::gfx_resource_registry::GfxResourceRegistry;
 /// `image_handle`/`view_handle` 归 `GfxResourceRegistry` 管理，`srv_handle` 是 bindless 表中的稳定引用。
 /// 材质解析只需要后两者，不直接接触上传队列或 loader owner。
 #[derive(Clone, Copy)]
-pub struct UploadedAssetTexture {
+pub struct GpuTexture {
     /// 注册到 `GfxResourceRegistry` 的 image owner handle。
     pub image_handle: GfxImageHandle,
     /// shader SRV 使用的 image view handle。
@@ -34,8 +34,10 @@ pub struct UploadedAssetTexture {
 ///
 /// 只有完成 copy 且 bindless 条目已登记的纹理才可查询到 GPU binding。
 pub struct GpuTextureStore {
-    textures: SecondaryMap<TextureAssetHandle, UploadedAssetTexture>,
+    textures: SecondaryMap<TextureAssetHandle, GpuTexture>,
     pending_textures: HashSet<TextureAssetHandle>,
+    /// 已知的提交失败保留到退出，避免每帧重试。
+    failed_textures: HashSet<TextureAssetHandle>,
     current_frame_id: u64,
 }
 
@@ -48,64 +50,63 @@ impl GpuTextureStore {
         Self {
             textures: SecondaryMap::new(),
             pending_textures: HashSet::new(),
+            failed_textures: HashSet::new(),
             current_frame_id: 0,
         }
     }
 
-    /// 只接收上传已完成、尚未发布的 image；view/bindless 安装失败撤销本次登记。
-    /// fallback 与普通纹理共用 binding 安装路径，发布后由 store 管理退役。
+    /// 普通纹理和 fallback 在 copy 完成后共用同一条 view、bindless 登记路径。
     pub(crate) fn register_texture_binding(
-        _resource_ctx: GfxResourceCtx<'_>,
         device_ctx: GfxDeviceCtx<'_>,
         gfx_resource_registry: &mut GfxResourceRegistry,
         shader_binding_system: &mut ShaderBindingSystem,
         image: GfxImage,
         view_name: &str,
-    ) -> UploadedAssetTexture {
+    ) -> GpuTexture {
         let image_format = image.format();
         let image_handle = gfx_resource_registry.register_image(image);
-        let installed = {
-            let view_handle = gfx_resource_registry.get_or_create_image_view(
-                device_ctx, image_handle,
-                GfxImageViewDesc::new_2d(image_format, vk::ImageAspectFlags::COLOR), view_name,
-            );
-            shader_binding_system.register_srv(view_handle);
-            UploadedAssetTexture {
-                image_handle,
-                view_handle,
-                srv_handle: shader_binding_system.get_shader_srv_handle(view_handle),
-            }
-        };
-        installed
+        let view_handle = gfx_resource_registry.get_or_create_image_view(
+            device_ctx,
+            image_handle,
+            GfxImageViewDesc::new_2d(image_format, vk::ImageAspectFlags::COLOR),
+            view_name,
+        );
+        shader_binding_system.register_srv(view_handle);
+        GpuTexture {
+            image_handle,
+            view_handle,
+            srv_handle: shader_binding_system.get_shader_srv_handle(view_handle),
+        }
     }
 
-    /// 对账 CPU texture registry，并提交尚未安装的资源到共享 transfer queue。
-    ///
-    /// 该阶段不查询 timeline、不发布 bindless；完成结果由 `publish_completed_uploads`
-    /// 在共享 queue 统一 poll 后接收。
-    pub fn submit_uploads(
+    /// 加载和提交出错都不会重试，材质无需继续轮询这些空绑定。
+    pub(super) fn can_publish(&self, handle: TextureAssetHandle, record: &TextureRecord) -> bool {
+        !matches!(record.load, LoadState::Failed(_)) && !self.failed_textures.contains(&handle)
+    }
+
+    /// 仅请求有实际绑定的纹理，pending 与已发布记录按完整资产键去重。
+    pub(super) fn submit_texture(
         &mut self,
+        handle: TextureAssetHandle,
         assets: &SlotMap<TextureAssetHandle, TextureRecord>,
         resource_ctx: GfxResourceCtx<'_>,
         device_ctx: GfxDeviceCtx<'_>,
         queue_ctx: GfxQueueCtx<'_>,
         upload_queue: &mut GpuAssetUploadQueue,
     ) {
-        let _span = tracy_client::span!("GpuTextureStore::submit_uploads");
-        for (handle, record) in assets.iter() {
-            if !self.needs_upload(handle) {
-                continue;
+        if !self.needs_upload(handle) {
+            return;
+        }
+        let Some(data) = assets.get(handle).and_then(|record| record.load.data()) else {
+            return;
+        };
+        match upload_queue.submit_texture(resource_ctx, device_ctx, queue_ctx, handle, data) {
+            Ok(()) => {
+                self.pending_textures.insert(handle);
             }
-            let Some(data) = record.data.as_ref() else {
-                continue;
-            };
-            match upload_queue.submit_texture(resource_ctx, device_ctx, queue_ctx, handle, data) {
-                Ok(()) => {
-                    self.pending_textures.insert(handle);
-                }
-                Err(err) => {
-                    log::error!("Failed to submit texture upload {:?}: {}", handle, err);
-                }
+            Err(err) => {
+                self.failed_textures.insert(handle);
+                log::error!("Failed to submit texture upload {handle:?}: {err}");
             }
         }
     }
@@ -135,14 +136,14 @@ impl GpuTextureStore {
                 log::error!("GpuTextureStore: reject duplicate upload for immutable texture {:?}", handle);
                 continue;
             }
-            self.install_uploaded_texture(
-                resource_ctx,
+            let texture = Self::register_texture_binding(
                 device_ctx,
                 gfx_resource_registry,
                 shader_binding_system,
-                handle,
                 image,
+                "AssetTextureView",
             );
+            self.textures.insert(handle, texture);
         }
     }
 
@@ -189,23 +190,10 @@ impl GpuTextureStore {
         true
     }
 
-    fn install_uploaded_texture(
-        &mut self,
-        resource_ctx: GfxResourceCtx<'_>,
-        device_ctx: GfxDeviceCtx<'_>,
-        gfx_resource_registry: &mut GfxResourceRegistry,
-        shader_binding_system: &mut ShaderBindingSystem,
-        handle: TextureAssetHandle,
-        image: GfxImage,
-    ) {
-        let texture = Self::register_texture_binding(
-            resource_ctx, device_ctx, gfx_resource_registry, shader_binding_system, image, "AssetTextureView",
-        );
-        self.textures.insert(handle, texture);
-    }
-
     pub(crate) fn needs_upload(&self, handle: TextureAssetHandle) -> bool {
-        !self.textures.contains_key(handle) && !self.pending_textures.contains(&handle)
+        !self.textures.contains_key(handle)
+            && !self.pending_textures.contains(&handle)
+            && !self.failed_textures.contains(&handle)
     }
 
     /// 在 GPU 安全点释放已注册纹理。

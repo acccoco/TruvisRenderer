@@ -18,17 +18,18 @@
 //!   └──────────────┘                      └────────────────────────┘
 //!          │
 //!          ▼
-//!   AssetLoadEvent -> AssetImports -> AssetSystem
+//!   LoadResult -> AssetImports -> AssetSystem
 //! ```
 //!
 //! - [`AssetLoadService`](asset_load_service::AssetLoadService) — 一次性 loader task 入口和完成事件汇聚
-//! - [`LoadStatus`](handle::LoadStatus) — CPU 侧资源状态机（Loading → Ready / Failed）
+//! - [`LoadState`](handle::LoadState) — CPU 侧资源状态机（Loading → Ready / Failed）
 //! - 内部 loader 模块 — 后台调度、纹理解码与 Assimp / glTF scene 导入，不作为 crate 对外 API
 
 pub mod asset_load_service;
 pub mod handle;
 pub mod material;
 pub mod material_texture;
+pub mod prefab;
 
 pub(crate) mod asset_load_worker;
 pub(crate) mod gltf_scene_loader;

@@ -9,6 +9,6 @@ mod light_target;
 pub mod procedural_mesh;
 
 pub use crate::edit_error::{SceneEditError, SceneHandleKind};
-pub use crate::game_world::{GameWorld, SceneSkyState};
+pub use crate::game_world::{GameWorld, SceneSkyState, WorldNode};
 pub use crate::light_parameters::{AreaLightShape, LightPatch};
 pub use crate::light_target::LightTarget;

@@ -15,11 +15,11 @@ impl SceneVersion {
     }
 }
 
-/// 当前 Truvis session 内的 instance opaque ID。
+/// 当前 Truvis session 内的 node opaque ID。
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
-pub struct InstanceId(pub String);
+pub struct NodeId(pub String);
 
-impl InstanceId {
+impl NodeId {
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
     }

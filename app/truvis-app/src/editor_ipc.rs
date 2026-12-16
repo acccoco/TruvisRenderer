@@ -9,7 +9,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
 
-use truvis_editor_bridge::protocol::{EditorError, EditorErrorCode, EditorRequest, EditorResponse};
+use truvis_editor_bridge::protocol::{EditorError, EditorErrorCode, EditorQuery, EditorRequest, EditorResponse};
 use truvis_editor_bridge::{EditorFrontendEndpoint, EditorRequestEnvelope};
 
 const EDITOR_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
@@ -54,6 +54,11 @@ impl EditorIpc {
         request_sender: mpsc::Sender<EditorRequestEnvelope>,
         request: EditorRequest,
     ) -> EditorResponse {
+        // WebView 在 Vulkan 初始化期间已经可用。连接时仅用只读版本查询等待首帧，编辑仍用短超时。
+        let timeout = match request {
+            EditorRequest::Query(EditorQuery::GetSceneVersion) => Duration::from_secs(30),
+            _ => EDITOR_REQUEST_TIMEOUT,
+        };
         let (reply, reply_receiver) = tokio::sync::oneshot::channel();
         match request_sender.try_send(EditorRequestEnvelope { request, reply }) {
             Ok(()) => {}
@@ -65,7 +70,7 @@ impl EditorIpc {
             }
         }
 
-        match tokio::time::timeout(EDITOR_REQUEST_TIMEOUT, reply_receiver).await {
+        match tokio::time::timeout(timeout, reply_receiver).await {
             Ok(Ok(response)) => response,
             Ok(Err(_)) => {
                 Self::error(EditorErrorCode::Internal, "native renderer stopped before completing the request")

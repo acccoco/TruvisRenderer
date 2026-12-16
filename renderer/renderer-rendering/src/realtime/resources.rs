@@ -139,11 +139,11 @@ pub struct RestirDiTargets {
 impl RestirDiTargets {
     /// reservoir A：light kind、light index、class mask、valid。
     pub const ID_FORMAT: vk::Format = vk::Format::R32G32B32A32_UINT;
-    /// reservoir B：light-side sample 参数，例如 HDRI direction、emissive barycentric、analytic local sample。
+    /// reservoir B：light-side sample 参数，例如 HDRI direction、analytic local sample。
     pub const PARAM_FORMAT: vk::Format = vk::Format::R32G32B32A32_SFLOAT;
     /// reservoir C：weight_sum、target、M、source_age；这些值参与后续 weight 归一化。
     pub const STATS_FORMAT: vk::Format = vk::Format::R32G32B32A32_SFLOAT;
-    /// reservoir D：sky / emissive / analytic light 版本和 sample-key valid bit。
+    /// reservoir D：sky / analytic light 版本和 sample-key valid bit。
     pub const VERSION_FORMAT: vk::Format = vk::Format::R32G32B32A32_UINT;
     /// surface key A/B/C/D：position/depth、着色法线/roughness、base_color/metallic、几何法线/0。
     pub const SURFACE_FORMAT: vk::Format = vk::Format::R32G32B32A32_SFLOAT;

@@ -216,9 +216,7 @@ struct PushConstants
     uint sky_sampling_mode;
     /// app 层 sky radiance 倍率；只缩放采样后的 radiance，不改变 sky 资产或 importance PDF。
     float sky_brightness;
-    /// 非 0 表示 raygen 额外采样自发光三角形 NEE；关闭时保留 hit emission 旧路径。
-    uint emissive_nee_enabled;
-    /// 非 0 表示 raygen 额外采样 analytic light NEE；关闭时不影响 HDRI / emissive NEE。
+    /// 是否采样解析光源，关闭后仅采样 HDRI。
     uint analytic_nee_enabled;
     /// ReSTIR DI 模式。Off 必须完全保持旧路径。
     uint restir_di_mode;
@@ -235,9 +233,6 @@ struct PushConstants
     uint sharc_capacity;
     /// SHARC scene scale，控制 voxel 物理尺寸：voxel 越大缓存越粗、命中率越高但越模糊。
     float sharc_scene_scale;
-
-    /// 使后续 float2 从八字节边界开始；push constant 总长仍为 64 字节。
-    uint _padding_0;
 
     /// 当前采样 jitter 减上一实际提交帧 jitter，单位像素；历史无效时为零。
     /// 仅用于 ReSTIR 数组重投影，共享 DLSS motion vector 仍不包含 jitter。

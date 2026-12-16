@@ -14,7 +14,7 @@ use truvis_gfx::resources::special_buffers::structured_buffer::GfxStructuredBuff
 use truvis_render_foundation::render_scene_view::RenderSceneView;
 use truvis_shader_binding::gpu;
 use truvis_asset::handle::{MaterialAssetHandle, MeshAssetHandle};
-use truvis_world::guid_new_type::MeshInstanceHandle;
+use truvis_world::guid_new_type::NodeHandle;
 
 use crate::render_world::render_instance_table::RenderInstanceTable;
 use crate::state::frame_timing::FrameTiming;
@@ -42,7 +42,7 @@ pub enum RayCastResult {
 /// 已从 GPU scene slot 转回 CPU world handle 的 closest hit。
 #[derive(Clone, Debug)]
 pub struct RayCastHit {
-    pub instance: MeshInstanceHandle,
+    pub node: NodeHandle,
     pub mesh: MeshAssetHandle,
     pub material: MaterialAssetHandle,
     pub submesh_index: u32,
@@ -356,7 +356,7 @@ impl RayCastService {
                 })?;
 
                 Ok(RayCastResult::Hit(RayCastHit {
-                    instance: record.instance,
+                    node: record.node,
                     mesh: record.mesh,
                     material,
                     submesh_index: raw.submesh_index,

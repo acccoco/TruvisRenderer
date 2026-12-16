@@ -6,7 +6,7 @@ use std::fmt;
 /// facade 之外。删除、更新或依赖校验失败时，调用方可以据此判断是哪一类 scene 语义对象失效。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SceneHandleKind {
-    Instance,
+    Node,
     Light,
 }
 
@@ -17,9 +17,15 @@ pub enum SceneHandleKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SceneEditError {
     /// 调用方传入的 SlotMap handle 已失效或不属于当前 scene。
-    StaleHandle { kind: SceneHandleKind },
-    InvalidInstanceData { reason: String },
-    InvalidLightData { reason: String },
+    StaleHandle {
+        kind: SceneHandleKind,
+    },
+    InvalidNodeData {
+        reason: String,
+    },
+    InvalidLightData {
+        reason: String,
+    },
     InvalidSkyData {
         reason: String,
     },
@@ -31,7 +37,7 @@ impl fmt::Display for SceneEditError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::StaleHandle { kind } => write!(f, "stale scene handle: {kind:?}"),
-            Self::InvalidInstanceData { reason } => write!(f, "invalid instance data: {reason}"),
+            Self::InvalidNodeData { reason } => write!(f, "invalid node data: {reason}"),
             Self::InvalidSkyData { reason } => write!(f, "invalid sky data: {reason}"),
             Self::InvalidLightData { reason } => write!(f, "invalid light data: {reason}"),
             Self::MaterialCountMismatch { expected, actual } => {

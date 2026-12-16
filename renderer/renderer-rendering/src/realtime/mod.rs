@@ -81,7 +81,6 @@ pub struct RealtimeFrameCommit {
 struct SharcHistorySignature {
     scene_scale_bits: u32,
     sky_sampling_mode: SkySamplingMode,
-    emissive_nee_enabled: bool,
     analytic_nee_enabled: bool,
 }
 
@@ -91,7 +90,6 @@ impl SharcHistorySignature {
         Self {
             scene_scale_bits: scene_scale.to_bits(),
             sky_sampling_mode: common.sky_sampling_mode,
-            emissive_nee_enabled: common.emissive_nee_enabled,
             analytic_nee_enabled: common.analytic_nee_enabled,
         }
     }
@@ -102,7 +100,6 @@ impl SharcHistorySignature {
 struct RestirDiHistorySettings {
     mode: RtRestirDiMode,
     sky_sampling_mode: SkySamplingMode,
-    emissive_nee_enabled: bool,
     analytic_nee_enabled: bool,
 }
 
@@ -111,7 +108,6 @@ impl RestirDiHistorySettings {
         Self {
             mode,
             sky_sampling_mode: common.sky_sampling_mode,
-            emissive_nee_enabled: common.emissive_nee_enabled,
             analytic_nee_enabled: common.analytic_nee_enabled,
         }
     }
@@ -586,7 +582,6 @@ impl RealtimeRenderSubsystem {
         let debug_channel = self.settings.debug_channel.shader_channel();
         let sky_sampling_mode = common_settings.sky_sampling_mode.shader_mode();
         let sky_brightness = ctx.render_scene.sky_brightness(frame_label);
-        let emissive_nee_enabled = common_settings.emissive_nee_enabled;
         let analytic_nee_enabled = common_settings.analytic_nee_enabled;
         let restir_di_mode = self.settings.restir_di_mode;
         let sharc_mode = self.settings.sharc_mode;
@@ -815,7 +810,6 @@ impl RealtimeRenderSubsystem {
                 debug_channel,
                 sky_sampling_mode,
                 sky_brightness,
-                emissive_nee_enabled,
                 analytic_nee_enabled,
                 restir_di_mode: restir_di_mode.shader_mode(),
                 restir_history_valid,

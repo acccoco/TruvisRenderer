@@ -2,8 +2,7 @@
 //!
 //! 本模块运行在 asset 后台线程中，职责只到“从 glTF 文件复制出 owned CPU 数据”。
 //! 它不分配 asset handle、不创建 GPU resource，也不把 glTF crate 的借用对象传出任务。
-//! 返回给 `AssetLoadService` 的数据必须保持为 `RawSceneData` 这套现有边界格式，后续 texture
-//! 路径解析、scene handle 分配和 render upload event 生成统一收敛在 `AssetSystem`。
+//! `AssetImports` 在 RenderThread 解析 `ImportedModel` 中的局部引用，登记模板和共享资产。
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -14,38 +13,17 @@ use gltf::buffer;
 
 use crate::material_texture::{TextureChannel, TextureSlot, TextureTransform, TextureSampler, TextureWrap, TextureFilter};
 
-use crate::asset_load_worker::{LoadResult, SceneLoadRequest};
 use crate::handle::{
-    CoverageMode, EmbeddedTextureId, MaterialClass, MeshData, RawMaterialData, RawSceneData,
-    RawSceneInstanceData, RawTextureSource, SubmeshData,
+    CoverageMode, EmbeddedTextureId, MaterialClass, MeshData, RawMaterialData, RawTextureSource, SubmeshData,
 };
-
-/// 实际的 glTF scene 导入任务。
-///
-/// 整个任务的 panic 由 `AssetLoadWorker` 转为失败结果，包含入口和失败诊断。
-/// `req.handle` 只关联一次性加载请求，不是长期 asset 身份，也不参与文件读取。
-pub(crate) fn load_gltf_scene_task(req: SceneLoadRequest) -> LoadResult {
-    let _span = tracy_client::span!("load_gltf_scene_task");
-    log::info!("Loading glTF scene: {:?}", req.desc.path);
-
-    match GltfSceneReader::load_path(&req.desc.path) {
-        Ok(data) => LoadResult::SceneSuccess {
-            handle: req.handle,
-            data,
-        },
-        Err(error) => {
-            log::error!("Failed to load glTF scene {:?}: {}", req.desc.path, error);
-            LoadResult::SceneFailure(req.handle, error)
-        }
-    }
-}
+use crate::prefab::{ImportedModel, Node, NodeId, RawBinding, RootSet};
 
 /// glTF scene 的只读复制器。
 ///
 /// Reader 拥有 document、buffer 和 embedded image encoded bytes，只在本后台任务内
 /// 借用 glTF 对象读取 primitive、material 和 node tree。所有输出都立即复制到 Rust owned
 /// Vec/String/PathBuf/Arc，确保任务结束后不会留下 glTF crate 内部借用。
-struct GltfSceneReader {
+pub(crate) struct GltfSceneReader {
     document: gltf::Document,
     buffers: Vec<buffer::Data>,
     source_path: PathBuf,
@@ -54,11 +32,11 @@ struct GltfSceneReader {
 }
 
 impl GltfSceneReader {
-    /// 加载一个 glTF / GLB 文件并复制成 `RawSceneData`。
+    /// 加载一个 glTF / GLB 文件并复制成 `ImportedModel`。
     ///
     /// 只导入 buffer，不在 model task 中解码 image。外部 URI 保留为路径，GLB bufferView
     /// 和 data URI 复制 encoded bytes，后续由独立 texture task 异步解码。
-    fn load_path(path: &Path) -> Result<RawSceneData, String> {
+    pub(crate) fn load_path(path: &Path) -> Result<ImportedModel, String> {
         if !path.exists() {
             return Err(format!("glTF scene file does not exist: {:?}", path));
         }
@@ -67,7 +45,7 @@ impl GltfSceneReader {
         let document = gltf.document;
         Self::validate_version(&document)?;
         Self::validate_extensions(&document)?;
-        Self::validate_node_hierarchy(&document)?;
+        let roots = Self::validate_node_hierarchy(&document)?;
         let buffers = Self::load_buffers(&document, path, gltf.blob)?;
         // 仅复制实际受支持槽引用的内嵌图片；未消费的输入字段不产生图片资源。
         let mut used_images = std::collections::HashSet::new();
@@ -109,7 +87,7 @@ impl GltfSceneReader {
         for animation in reader.document.animations() {
             log::warn!("glTF animation {} ignored; importing existing node transforms", animation.index());
         }
-        reader.copy_scene()
+        reader.copy_scene(roots)
     }
 
     /// GLB header 只约束容器；JSON 版本必须在读取外部资源前满足本 Reader 的能力。
@@ -179,7 +157,7 @@ impl GltfSceneReader {
 
     /// glTF 的 node 是互不相交的树；JSON 引用有效不等于无环、单父或合法 scene root。
     /// 在资源 IO 前遍历整个声明森林，连未被当前 scene 引用的循环也必须拒绝。
-    fn validate_node_hierarchy(document: &gltf::Document) -> Result<(), String> {
+    fn validate_node_hierarchy(document: &gltf::Document) -> Result<Vec<NodeId>, String> {
         let nodes = &document.as_json().nodes;
         let mut has_parent = vec![false; nodes.len()];
         for (parent, node) in nodes.iter().enumerate() {
@@ -206,7 +184,7 @@ impl GltfSceneReader {
                 }
             }
         }
-        Ok(())
+        Ok(has_parent.into_iter().enumerate().filter_map(|(i, parent)| (!parent).then_some(NodeId(i))).collect())
     }
 
     /// 校验原始长度后只保留声明范围，不能把补齐字节当作输入数据。
@@ -314,56 +292,70 @@ impl GltfSceneReader {
         source_path.file_name().and_then(|name| name.to_str()).unwrap_or("scene").to_string()
     }
 
-    /// 复制完整 glTF scene 数据。
-    ///
-    /// glTF material 绑定在 primitive 上，而当前 scene ingest 边界使用
-    /// mesh + material index 组合；因此这里把每个 primitive 扁平化为一个 `MeshData`，
-    /// 再让引用它的 node 生成对应的 prefab instance。
-    fn copy_scene(&self) -> Result<RawSceneData, String> {
-        let mut materials = Vec::new();
-        let mut material_index_by_gltf_index = Vec::new();
-        for material in self.document.materials() {
-            material_index_by_gltf_index.push(materials.len() as u32);
-            materials.push(self.copy_material(material)?);
-        }
-        let default_material_index = materials.len() as u32;
-        materials.push(Self::default_material());
-
+    /// 保留全部节点和 scene。primitive 顺序同时决定 BLAS geometry 与材质槽顺序。
+    fn copy_scene(&self, roots: Vec<NodeId>) -> Result<ImportedModel, String> {
+        let mut materials = self.document.materials().map(|m| self.copy_material(m)).collect::<Result<Vec<_>, _>>()?;
+        let mut default_material = None;
         let mut meshes = Vec::new();
-        let mut primitive_refs = Vec::new();
+        let mut bindings = Vec::new();
         for mesh in self.document.meshes() {
-            let mesh_name = mesh.name().unwrap_or(&self.model_name);
-            let mut refs = Vec::new();
+            let name =
+                mesh.name().map(str::to_owned).unwrap_or_else(|| format!("{}-mesh{}", self.model_name, mesh.index()));
+            let mut submeshes = Vec::new();
+            let mut material_indices = Vec::new();
             for primitive in mesh.primitives() {
-                let mesh_index = meshes.len() as u32;
-                let material_index =
-                    Self::primitive_material_index(&material_index_by_gltf_index, &primitive, default_material_index);
-                let primitive_name = format!("{}-mesh{}-prim{}", mesh_name, mesh.index(), primitive.index());
-                meshes.push(self.copy_primitive_mesh(&primitive, primitive_name)?);
-                refs.push(GltfPrimitiveRef {
-                    mesh_index,
-                    material_index,
+                let index = primitive.material().index().unwrap_or_else(|| {
+                    *default_material.get_or_insert_with(|| {
+                        materials.push(Self::default_material());
+                        materials.len() - 1
+                    })
                 });
+                material_indices.push(index as u32);
+                submeshes.push(self.copy_submesh(&primitive, format!("{name}-prim{}", primitive.index()))?);
             }
-            primitive_refs.push(refs);
+            bindings.push(RawBinding {
+                mesh_index: mesh.index() as u32,
+                material_indices,
+            });
+            meshes.push(MeshData { name, submeshes });
         }
 
-        let mut instances = Vec::new();
-        let root_scene = self
+        let mut nodes = Vec::new();
+        for node in self.document.nodes() {
+            if node.skin().is_some() {
+                log::warn!("glTF node {}: skin deformation ignored", node.index());
+            }
+            let mesh = if let Some(mesh) = node.mesh() {
+                Self::validate_static_mesh(&node, &mesh)?;
+                Some(bindings[mesh.index()].clone())
+            } else {
+                None
+            };
+            nodes.push(Node {
+                name: node.name().map(str::to_owned).unwrap_or_else(|| format!("node-{}", node.index())),
+                local_transform: self.node_local_transform(&node)?,
+                children: node.children().map(|n| NodeId(n.index())).collect(),
+                mesh,
+            });
+        }
+        let mut scenes: Vec<_> = self
             .document
-            .default_scene()
-            .or_else(|| self.document.scenes().next())
-            .ok_or_else(|| format!("glTF scene {:?} contains no scenes", self.source_path))?;
-        for node in root_scene.nodes() {
-            self.copy_node_instances(&node, glam::Mat4::IDENTITY, &primitive_refs, &mut instances)?;
+            .scenes()
+            .map(|scene| RootSet {
+                name: scene.name().map(str::to_owned),
+                roots: scene.nodes().map(|node| NodeId(node.index())).collect(),
+            })
+            .collect();
+        if scenes.is_empty() {
+            scenes.push(RootSet { name: None, roots });
         }
-
-        Ok(RawSceneData {
+        Ok(ImportedModel {
             source_path: self.source_path.clone(),
-            name: self.model_name.clone(),
             meshes,
             materials,
-            instances,
+            nodes,
+            scenes,
+            default_scene: self.document.default_scene().map(|scene| scene.index()),
         })
     }
 
@@ -424,7 +416,7 @@ impl GltfSceneReader {
     /// 将 glTF material 复制到 AssetLoadService 的 raw material 边界格式。
     ///
     /// 四个核心纹理槽分别保留图片来源、UV 集、变换和 sampler。
-    /// 外部 URI 解码为本地路径，稍后由 `AssetSystem` 根据 scene 路径定位并 canonicalize；
+    /// 外部 URI 解码为本地路径，稍后由 `AssetImports` 根据 scene 路径定位并 canonicalize；
     /// embedded source 只携带 owned encoded bytes。
     fn copy_material(&self, material: gltf::Material<'_>) -> Result<RawMaterialData, String> {
         let pbr = material.pbr_metallic_roughness();
@@ -682,7 +674,7 @@ impl GltfSceneReader {
     /// 当前 render-side mesh manager 要求 position / normal / tangent / uv 数组长度一致且
     /// index count 为 3 的倍数。缺少 NORMAL 时按 glTF 规则生成 flat normals，
     /// 并同步展开共享顶点的全部属性；零切线交给现有 shader 按 normal UV 重建。
-    fn copy_primitive_mesh(&self, primitive: &gltf::Primitive<'_>, name: String) -> Result<MeshData, String> {
+    fn copy_submesh(&self, primitive: &gltf::Primitive<'_>, name: String) -> Result<SubmeshData, String> {
         if primitive.mode() != gltf::mesh::Mode::Triangles {
             return Err(format!("glTF primitive '{}' is not triangle list", name));
         }
@@ -745,73 +737,12 @@ impl GltfSceneReader {
             indices,
             name,
         };
-        submesh.normalize_imported_frame()?;
+        submesh.normalize_imported_frame(false)?;
         if !has_normals {
             Self::generate_flat_normals(&mut submesh)?;
             submesh.validate()?;
         }
-        Ok(MeshData::from_single_submesh(submesh))
-    }
-
-    /// 使用显式栈复制已校验的 node tree，避免合法深层级耗尽 worker 调用栈。
-    ///
-    /// transform 累积顺序保持为 parent * local，输出的是 world transform。node 本身引用
-    /// mesh 时，每个 primitive-ref 都拆成一条 instance，和现有 Assimp loader 对多 mesh
-    /// node 的处理方式一致。
-    fn copy_node_instances(
-        &self,
-        node: &gltf::Node<'_>,
-        parent_transform: glam::Mat4,
-        primitive_refs: &[Vec<GltfPrimitiveRef>],
-        instances: &mut Vec<RawSceneInstanceData>,
-    ) -> Result<(), String> {
-        let mut pending = vec![(node.clone(), parent_transform)];
-        while let Some((node, parent_transform)) = pending.pop() {
-            let transform = parent_transform * self.node_local_transform(&node)?;
-            if !transform.is_finite() {
-                return Err(format!("glTF node {} world transform is not finite", node.index()));
-            }
-            if node.skin().is_some() {
-                log::warn!("glTF node {}: skin deformation ignored; using unskinned base mesh + existing node transform (not bind pose)", node.index());
-            }
-            if let Some(mesh) = node.mesh() {
-                Self::validate_static_mesh(&node, &mesh)?;
-                // 只发布可由 GPU mirror 的 f32 inverse 处理的实例；允许空 group 奇异及累计 world shear。
-                let determinant = transform.determinant();
-                if !determinant.is_finite() || determinant == 0.0 || !transform.inverse().is_finite() {
-                    return Err(format!("glTF node {} world transform has no finite f32 inverse", node.index()));
-                }
-                let refs = primitive_refs
-                    .get(mesh.index())
-                    .ok_or_else(|| format!("glTF node references missing mesh {}", mesh.index()))?;
-                let node_name = node.name().unwrap_or("node");
-                for (primitive_index, primitive_ref) in refs.iter().enumerate() {
-                    instances.push(RawSceneInstanceData {
-                        mesh_index: primitive_ref.mesh_index,
-                        material_indices: vec![primitive_ref.material_index],
-                        transform,
-                        name: format!("{}-{}", node_name, primitive_index),
-                    });
-                }
-            }
-            // 仅反转刚压入的 children，使 LIFO 保持原来的前序与兄弟顺序。
-            let first_child = pending.len();
-            pending.extend(node.children().map(|child| (child, transform)));
-            pending[first_child..].reverse();
-        }
-        Ok(())
-    }
-
-    fn primitive_material_index(
-        material_index_by_gltf_index: &[u32],
-        primitive: &gltf::Primitive<'_>,
-        default_material_index: u32,
-    ) -> u32 {
-        primitive
-            .material()
-            .index()
-            .and_then(|index| material_index_by_gltf_index.get(index).copied())
-            .unwrap_or(default_material_index)
+        Ok(submesh)
     }
 
     fn default_material() -> RawMaterialData {
@@ -972,7 +903,7 @@ impl GltfSceneReader {
         Ok(matrix)
     }
 
-    /// 当前 RawSceneData 只表达静态基础网格；node weights 优先于 mesh defaults。
+    /// 当前 ImportedModel 只表达静态基础网格；node weights 优先于 mesh defaults。
     /// 不求值 morph；权重长度和有限性仍是结构约束。
     fn validate_static_mesh(node: &gltf::Node<'_>, mesh: &gltf::Mesh<'_>) -> Result<(), String> {
         let target_count = mesh.primitives().next().map_or(0, |primitive| primitive.morph_targets().len());
@@ -1018,12 +949,6 @@ impl GltfSceneReader {
     }
 
 
-}
-
-#[derive(Clone, Copy)]
-struct GltfPrimitiveRef {
-    mesh_index: u32,
-    material_index: u32,
 }
 
 #[cfg(test)]

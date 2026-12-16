@@ -1,16 +1,18 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use truvis_asset::handle::{LoadState, PrefabAssetHandle};
+use truvis_asset::prefab::{NodeId, PrefabSelection};
 use truvis_editor_bridge::protocol::{
-    AutomationCommand, AutomationQuery, AutomationRequest, AutomationResponse, EditorCommand, EditorError,
-    EditorErrorCode, EditorQuery, EditorResponse, InstanceTransformDto, SceneImportStatusDto, SceneSummaryDto,
+    AutomationCommand, AutomationQuery, AutomationRequest, AutomationResponse, EditorError, EditorErrorCode,
+    EditorQuery, EditorResponse, NodeTransformDto, PrefabNodeDto, PrefabSceneDto, PrefabStatusDto, SceneSummaryDto,
     SceneVersion,
 };
 use truvis_editor_bridge::{AutomationRendererEndpoint, RequestEnvelope};
+use truvis_render_runtime::asset_imports::AssetImports;
+use truvis_render_runtime::asset_system::AssetSystem;
 use truvis_world::GameWorld;
 use truvis_world::components::transform::TransformTrs;
-use truvis_render_runtime::asset_imports::{AssetImports, SceneImportHandle};
-use truvis_render_runtime::asset_system::AssetSystem;
 
 use super::editor_controller::WorldSceneAdapter;
 
@@ -42,7 +44,12 @@ impl WorldAutomationController {
         }
     }
 
-    pub(crate) fn process_requests(&mut self, world: &mut GameWorld, assets: &mut AssetSystem, imports: &mut AssetImports) {
+    pub(crate) fn process_requests(
+        &mut self,
+        world: &mut GameWorld,
+        assets: &mut AssetSystem,
+        imports: &mut AssetImports,
+    ) {
         let started = Instant::now();
         for _ in 0..self.config.max_requests_per_frame {
             if started.elapsed() >= self.config.max_time_per_frame {
@@ -59,24 +66,30 @@ impl WorldAutomationController {
         }
     }
 
-    fn process_request(&self, world: &mut GameWorld, assets: &mut AssetSystem, imports: &mut AssetImports, envelope: RequestEnvelope<AutomationRequest, AutomationResponse>) {
+    fn process_request(
+        &self,
+        world: &mut GameWorld,
+        assets: &mut AssetSystem,
+        imports: &mut AssetImports,
+        envelope: RequestEnvelope<AutomationRequest, AutomationResponse>,
+    ) {
         let response = match envelope.request {
-            AutomationRequest::Query(query) => self.query(world, assets, imports, query),
-            AutomationRequest::Command(command) => self.command(world, assets, imports, command),
+            AutomationRequest::Query(query) => self.query(world, assets, query),
+            AutomationRequest::Command(command) => {
+                Self::command(world, assets, imports, command).unwrap_or_else(AutomationResponse::Error)
+            }
         };
         let _ = envelope.reply.send(response);
     }
 
-    fn query(&self, world: &GameWorld, assets: &AssetSystem, imports: &AssetImports, query: AutomationQuery) -> AutomationResponse {
+    fn query(&self, world: &GameWorld, assets: &AssetSystem, query: AutomationQuery) -> AutomationResponse {
         match query {
-            AutomationQuery::GetSceneSummary => {
-                AutomationResponse::SceneSummary(SceneSummaryDto {
-                    scene_version: SceneVersion::from_u64(WorldSceneAdapter::scene_version(world, assets)),
-                    object_count: world.instance_map().len() as u32,
-                    material_count: assets.material_handles().count() as u32,
-                    mesh_count: assets.mesh_handles().count() as u32,
-                })
-            }
+            AutomationQuery::GetSceneSummary => AutomationResponse::SceneSummary(SceneSummaryDto {
+                scene_version: SceneVersion::from_u64(WorldSceneAdapter::scene_version(world, assets)),
+                object_count: world.node_count() as u32,
+                material_count: assets.material_handles().count() as u32,
+                mesh_count: assets.mesh_handles().count() as u32,
+            }),
             AutomationQuery::GetSceneObjects {
                 offset,
                 limit,
@@ -91,121 +104,159 @@ impl WorldAutomationController {
                     expected_scene_version,
                 },
             )),
-            AutomationQuery::GetInstanceDetails { instance_id } => Self::map_editor_response(
-                WorldSceneAdapter::handle_query(world, assets, None, EditorQuery::GetInstanceDetails { instance_id }),
-            ),
+            AutomationQuery::GetNodeDetails { node_id } => Self::map_editor_response(WorldSceneAdapter::handle_query(
+                world,
+                assets,
+                None,
+                EditorQuery::GetNodeDetails { node_id },
+            )),
             AutomationQuery::GetMaterial { material_id } => Self::map_editor_response(WorldSceneAdapter::handle_query(
                 world,
                 assets,
                 None,
                 EditorQuery::GetMaterial { material_id },
             )),
-            AutomationQuery::GetSceneImportStatus { import_id } => self.import_status(imports, import_id),
+            AutomationQuery::GetPrefabStatus { prefab_id } => self.prefab_status(assets, prefab_id),
         }
     }
 
-    fn command(&self, world: &mut GameWorld, assets: &mut AssetSystem, imports: &mut AssetImports, command: AutomationCommand) -> AutomationResponse {
+    fn command(
+        world: &mut GameWorld,
+        assets: &mut AssetSystem,
+        imports: &mut AssetImports,
+        command: AutomationCommand,
+    ) -> Result<AutomationResponse, EditorError> {
+        let invalid = |message| EditorError::new(EditorErrorCode::InvalidRequest, message);
         match command {
             AutomationCommand::UpdateMaterial {
                 material_id,
                 patch,
                 expected_scene_version,
             } => {
-                if let Some(error) = Self::check_version(world, assets, expected_scene_version) {
-                    return AutomationResponse::Error(error);
-                }
-                Self::map_editor_response(
-                    WorldSceneAdapter::handle_command(world, assets, EditorCommand::UpdateMaterial { material_id, patch }).0,
-                )
+                Self::check_version(world, assets, expected_scene_version)?;
+                WorldSceneAdapter::update_material(world, assets, &material_id, patch).map(Self::map_editor_response)
             }
             AutomationCommand::UpdateTransform {
-                instance_id,
+                node_id,
                 transform,
                 expected_scene_version,
             } => {
-                if let Some(error) = Self::check_version(world, assets, expected_scene_version) {
-                    return AutomationResponse::Error(error);
+                Self::check_version(world, assets, expected_scene_version)?;
+                let handle = WorldSceneAdapter::decode_node_id(&node_id)?;
+                if world.node(handle).is_none() {
+                    return Err(EditorError::new(EditorErrorCode::StaleObject, "node ID is no longer valid"));
                 }
-                let handle = match WorldSceneAdapter::decode_instance_id(&instance_id) {
-                    Ok(handle) => handle,
-                    Err(error) => return AutomationResponse::Error(error),
-                };
-                let matrix = match Self::transform_matrix(transform) {
-                    Ok(matrix) => matrix,
-                    Err(error) => return AutomationResponse::Error(error),
-                };
-                if world.get_instance(handle).is_none() {
-                    return AutomationResponse::Error(EditorError::new(
-                        EditorErrorCode::StaleObject,
-                        "instance ID is no longer valid",
-                    ));
-                }
-                if let Err(error) = world.update_instance_transform(handle, matrix) {
-                    return AutomationResponse::Error(EditorError::new(
-                        EditorErrorCode::InvalidRequest,
-                        format!("transform update failed: {error}"),
-                    ));
-                }
-                AutomationResponse::CommandApplied {
+                world
+                    .set_world_transform(handle, Self::transform_matrix(transform)?)
+                    .map_err(|error| invalid(format!("transform update failed: {error}")))?;
+                Ok(AutomationResponse::CommandApplied {
                     scene_version: SceneVersion::from_u64(WorldSceneAdapter::scene_version(world, assets)),
                     material: None,
-                }
+                })
             }
-            AutomationCommand::ImportScene {
+            AutomationCommand::InstantiatePrefab {
+                prefab_id,
+                parent,
+                scene,
+                subtree,
+                placement,
+                expected_scene_version,
+            } => {
+                Self::check_version(world, assets, expected_scene_version)?;
+                let id = WorldSceneAdapter::decode_key::<PrefabAssetHandle>("prefab", &prefab_id)?;
+                let record = assets
+                    .prefab(id)
+                    .ok_or_else(|| EditorError::new(EditorErrorCode::StaleObject, "unknown prefab"))?;
+                let data = match &record.load {
+                    LoadState::Ready(data) => data,
+                    LoadState::Loading => return Err(invalid("prefab is loading".into())),
+                    LoadState::Failed(error) => return Err(invalid(error.clone())),
+                };
+                let parent = parent.as_ref().map(WorldSceneAdapter::decode_node_id).transpose()?;
+                let selection = match (scene, subtree) {
+                    (None, None) => PrefabSelection::Default,
+                    (Some(i), None) => PrefabSelection::Scene(i),
+                    (None, Some(i)) => PrefabSelection::Subtree(NodeId(i)),
+                    _ => return Err(invalid("choose a scene or a subtree".into())),
+                };
+                let placement = placement.map(Self::transform_matrix).transpose()?.unwrap_or(glam::Mat4::IDENTITY);
+                let roots = world
+                    .instantiate(data, selection, parent, placement, |binding| assets.validate_binding(binding))
+                    .map_err(|e| invalid(e.to_string()))?;
+                Ok(AutomationResponse::PrefabInstantiated {
+                    roots: roots.into_iter().map(WorldSceneAdapter::encode_node_id).collect(),
+                    scene_version: SceneVersion::from_u64(WorldSceneAdapter::scene_version(world, assets)),
+                })
+            }
+            AutomationCommand::LoadPrefab {
                 path,
                 expected_scene_version,
             } => {
-                if let Some(error) = Self::check_version(world, assets, expected_scene_version) {
-                    return AutomationResponse::Error(error);
-                }
-                let handle = imports.import_scene(PathBuf::from(path));
-                AutomationResponse::SceneImportAccepted {
-                    import_id: WorldSceneAdapter::encode_key("import", handle),
+                Self::check_version(world, assets, expected_scene_version)?;
+                let handle = imports.load_prefab(assets, PathBuf::from(path)).map_err(invalid)?;
+                Ok(AutomationResponse::PrefabAccepted {
+                    prefab_id: WorldSceneAdapter::encode_key("prefab", handle),
                     scene_version: SceneVersion::from_u64(WorldSceneAdapter::scene_version(world, assets)),
-                }
+                })
             }
         }
     }
 
-    fn import_status(&self, imports: &AssetImports, import_id: String) -> AutomationResponse {
-        let handle = match WorldSceneAdapter::decode_key::<SceneImportHandle>("import", &import_id) {
+    fn prefab_status(&self, assets: &AssetSystem, prefab_id: String) -> AutomationResponse {
+        let handle = match WorldSceneAdapter::decode_key::<PrefabAssetHandle>("prefab", &prefab_id) {
             Ok(handle) => handle,
             Err(error) => return AutomationResponse::Error(error),
         };
-        let Some(status) = imports.scene_import_status(handle) else {
-            return AutomationResponse::Error(EditorError::new(
-                EditorErrorCode::StaleObject,
-                "scene import ID is no longer valid",
-            ));
+        let Some(record) = assets.prefab(handle) else {
+            return AutomationResponse::Error(EditorError::new(EditorErrorCode::StaleObject, "unknown prefab"));
         };
-        let status_name = match status {
-            truvis_asset::handle::LoadStatus::Unloaded => "unloaded",
-            truvis_asset::handle::LoadStatus::Loading => "loading",
-            truvis_asset::handle::LoadStatus::Ready => "ready",
-            truvis_asset::handle::LoadStatus::Failed => "failed",
+        let (status, error) = match &record.load {
+            LoadState::Loading => ("loading", None),
+            LoadState::Ready(_) => ("ready", None),
+            LoadState::Failed(error) => ("failed", Some(error.clone())),
         };
-        AutomationResponse::SceneImportStatus(SceneImportStatusDto {
-            import_id,
-            status: status_name.to_string(),
-            error: imports.scene_import_error(handle).map(str::to_string),
+        let data = record.load.data();
+        AutomationResponse::PrefabStatus(PrefabStatusDto {
+            prefab_id,
+            status: status.into(),
+            error,
+            default_scene: data.and_then(|p| p.default_scene),
+            scenes: data
+                .into_iter()
+                .flat_map(|p| &p.scenes)
+                .map(|scene| PrefabSceneDto {
+                    name: scene.name.clone(),
+                    roots: scene.roots.iter().map(|id| id.0).collect(),
+                })
+                .collect(),
+            nodes: data
+                .into_iter()
+                .flat_map(|p| &p.nodes)
+                .map(|node| PrefabNodeDto {
+                    name: node.name.clone(),
+                    children: node.children.iter().map(|id| id.0).collect(),
+                    has_mesh: node.mesh.is_some(),
+                })
+                .collect(),
         })
     }
 
-    fn check_version(world: &GameWorld, assets: &AssetSystem, expected: Option<SceneVersion>) -> Option<EditorError> {
-        let Some(expected) = expected else {
-            return None;
-        };
-        let expected = match expected.parse() {
-            Ok(value) => value,
-            Err(_) => {
-                return Some(EditorError::new(EditorErrorCode::InvalidRequest, "scene version is not a u64 string"));
-            }
-        };
-        (expected != WorldSceneAdapter::scene_version(world, assets))
-            .then(|| EditorError::new(EditorErrorCode::Conflict, "scene version conflict"))
+    fn check_version(
+        world: &GameWorld,
+        assets: &AssetSystem,
+        expected: Option<SceneVersion>,
+    ) -> Result<(), EditorError> {
+        let Some(expected) = expected else { return Ok(()) };
+        let expected = expected
+            .parse()
+            .map_err(|_| EditorError::new(EditorErrorCode::InvalidRequest, "scene version is not a u64 string"))?;
+        if expected != WorldSceneAdapter::scene_version(world, assets) {
+            return Err(EditorError::new(EditorErrorCode::Conflict, "scene version conflict"));
+        }
+        Ok(())
     }
 
-    fn transform_matrix(transform: InstanceTransformDto) -> Result<glam::Mat4, EditorError> {
+    fn transform_matrix(transform: NodeTransformDto) -> Result<glam::Mat4, EditorError> {
         if transform
             .location
             .iter()
@@ -232,7 +283,7 @@ impl WorldAutomationController {
     fn map_editor_response(response: EditorResponse) -> AutomationResponse {
         match response {
             EditorResponse::SceneObjects(value) => AutomationResponse::SceneObjects(value),
-            EditorResponse::InstanceDetails(value) => AutomationResponse::InstanceDetails(value),
+            EditorResponse::NodeDetails(value) => AutomationResponse::NodeDetails(value),
             EditorResponse::Material(value) => AutomationResponse::Material(value),
             EditorResponse::CommandApplied {
                 scene_version,
@@ -242,12 +293,12 @@ impl WorldAutomationController {
                 material: Some(material),
             },
             EditorResponse::Error(error) => AutomationResponse::Error(error),
-            EditorResponse::Environment(_) |
-            EditorResponse::EnvironmentApplied(_) |
-            EditorResponse::LightApplied(_) |
-            EditorResponse::LightDetails(_) |
-            EditorResponse::SceneVersion(_) |
-            EditorResponse::Selection(_) => {
+            EditorResponse::Environment(_)
+            | EditorResponse::EnvironmentApplied(_)
+            | EditorResponse::LightApplied(_)
+            | EditorResponse::LightDetails(_)
+            | EditorResponse::SceneVersion(_)
+            | EditorResponse::Selection(_) => {
                 AutomationResponse::Error(EditorError::new(EditorErrorCode::Internal, "unexpected editor response"))
             }
         }

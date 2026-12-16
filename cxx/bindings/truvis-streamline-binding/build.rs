@@ -36,10 +36,11 @@ fn main() {
             "sl.dlss.dll",
             "nvngx_dlss.dll",
             "sl.dlss_d.dll",
-            "nvngx_dlssd.dll",
             "NvLowLatencyVk.dll",
         ],
     );
+    // RR 的开发版也会在内部分析纹理上触发写入冲突，两个构建配置都使用同一份发布版。
+    native.copy_runtime(&TruvisPath::external().join("dlss-rr"), &["nvngx_dlssd.dll"]);
     if native.is_debug() {
         // 跟踪目录以发现可选 DLL，避免追踪不存在的文件而每次重跑。
         println!("cargo:rerun-if-changed={}", sdk_bin.display());

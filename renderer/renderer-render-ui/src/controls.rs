@@ -54,7 +54,6 @@ impl RenderControlsOverlay {
         common_settings: &mut PathTracingCommonSettings,
         offline_settings: &mut OfflineRenderSettings,
     ) {
-        ui.checkbox("Emissive NEE", &mut common_settings.emissive_nee_enabled);
         ui.checkbox("Analytic NEE", &mut common_settings.analytic_nee_enabled);
         if render_mode == RenderMode::Offline {
             let mut ray_dispatch_count = offline_settings.effective_ray_dispatch_count() as i32;

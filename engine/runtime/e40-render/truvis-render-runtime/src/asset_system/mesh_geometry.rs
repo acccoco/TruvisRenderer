@@ -8,35 +8,12 @@ use truvis_gfx::resources::special_buffers::index_buffer::GfxIndex32Buffer;
 use truvis_gfx::resources::special_buffers::vertex_buffer::GfxVertexBuffer;
 use truvis_gfx::resources::vertex_layout::soa_3d::VertexLayoutSoA3D;
 
-/// render-side 保留的 CPU 三角形元数据。
-///
-/// vertex/index buffer 上传完成后，`AssetLoadService` 不再保存可直接查询的 mesh CPU 数据；
-/// 自发光 light table 需要在 prepare 阶段按 active instance 重新展开 world-space
-/// 三角形，因此这里把最小的 local-space position/uv/primitive id 跟随 GPU-ready mesh 缓存。
-#[derive(Clone, Debug)]
-pub(crate) struct RtTriangleMeta {
-    pub(crate) positions: [glam::Vec3; 3],
-    pub(crate) primitive_id: u32,
-    /// 保留局部退化判定；小三角形可能经 instance 缩放后成为可采样的世界几何。
-    pub(crate) local_area: f64,
-}
-
-impl RtTriangleMeta {
-    /// 面积向量的长度是三角形面积，方向遵循顶点绕序。
-    /// 先扩展再相减；有限 f32 顶点的叉积及长度平方可在 f64 中表示，避免 f32
-    /// 中间平方把可表示的面积误算为零或无穷大。不恢复顶点存储/变换已丢失的精度。
-    pub(crate) fn area_vector(positions: [glam::Vec3; 3]) -> glam::DVec3 {
-        let [p0, p1, p2] = positions.map(|position| position.as_dvec3());
-        0.5 * (p1 - p0).cross(p2 - p0)
-    }
-}
-
 /// render-side mesh 的 GPU 几何资源。
 ///
 /// 当前统一使用 `VertexLayoutSoA3D`，同一份 vertex/index buffer 同时服务光栅化 draw、
 /// BLAS build 和 shader device address 读取。资源所有权由 `GpuMeshStore` 持有，
 /// `RenderWorld` 只借用它生成 geometry table、TLAS instance 和 raster draw cache。
-pub struct RtGeometry {
+pub struct GpuGeometry {
     /// SoA 顶点 buffer，按 position/normal/tangent/uv 四段提供 device address。
     pub vertex_buffer: GfxVertexBuffer<VertexLayoutSoA3D>,
     /// 32-bit index buffer；ray tracing 和 raster pass 使用同一索引类型。
@@ -44,7 +21,7 @@ pub struct RtGeometry {
 }
 
 // 访问器
-impl RtGeometry {
+impl GpuGeometry {
     /// 当前 geometry 统一使用 32-bit index，必须与 mesh manager 创建的 index buffer 保持一致。
     #[inline]
     pub fn index_type() -> vk::IndexType {
@@ -59,7 +36,7 @@ impl RtGeometry {
 }
 
 // 工具函数
-impl RtGeometry {
+impl GpuGeometry {
     /// 构造 BLAS build 所需的 Vulkan geometry/range 描述。
     ///
     /// 输入 buffer 已经由 mesh 上传路径写入 device-local 内存；调用者需要在 copy 后建立
@@ -125,7 +102,7 @@ impl RtGeometry {
     }
 }
 
-impl RtGeometry {
+impl GpuGeometry {
     /// 显式销毁几何资源；调用者负责确保没有在飞命令继续读取这些 buffer。
     /// 按 vertex/index owner 顺序释放；不捕获 panic 继续处理剩余资源。
     pub fn destroy_mut(&mut self, ctx: GfxResourceCtx<'_>, reason: DestroyReason) {
@@ -141,13 +118,11 @@ impl RtGeometry {
 
 /// 用于渲染的 mesh GPU 数据引用。
 ///
-/// `RtGeometry` 与 BLAS 生命周期由 `GpuMeshStore` 持有，这里只借用已完成上传的
+/// `GpuGeometry` 与 BLAS 生命周期由 `GpuMeshStore` 持有，这里只借用已完成上传的
 /// render-side 数据，保证 `RenderData` 构建期间不会复制 GPU 资源 owner。
 pub(crate) struct MeshRenderData<'a> {
     /// 该 mesh 包含的所有 submesh 几何体。
-    pub(crate) geometries: &'a [RtGeometry],
-    /// 与 `geometries` 同顺序的 CPU 三角形元数据，只保存 light table 构建需要的最小字段。
-    pub(crate) triangle_metadata: &'a [Vec<RtTriangleMeta>],
+    pub(crate) geometries: &'a [GpuGeometry],
     /// BLAS 的设备地址，用于 `RenderWorld` 构建 TLAS；未 ready 的 mesh 不应出现在 active 实例中。
     pub(crate) blas_device_address: Option<vk::DeviceAddress>,
 }

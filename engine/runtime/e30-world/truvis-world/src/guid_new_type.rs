@@ -1,11 +1,8 @@
 use slotmap::new_key_type;
 
 new_key_type! {
-    /// `GameWorld` 内 live instance 的 runtime 身份。
-    ///
-    /// 该 handle 只在 CPU scene 生命周期内标识一个 instance。渲染运行时会在
-    /// prepare/sync 阶段把它映射到稳定的 GPU instance slot，二者不共享所有权或生命周期。
-    pub struct MeshInstanceHandle;
+    /// 节点及可选几何的共同身份，仅在所属 World 和本代节点存活期间有效。
+    pub struct NodeHandle;
 
     /// `GameWorld` 内 live light 的 runtime 身份。
     ///

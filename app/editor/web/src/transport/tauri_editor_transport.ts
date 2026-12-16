@@ -21,6 +21,13 @@ export class TauriEditorTransport implements EditorTransport {
       throw new Error('The real Truvis editor backend is only available inside the Tauri desktop app.');
     }
 
+    // 首次版本查询需要 RenderThread 已完成初始化。此时再启动分页、选择轮询和交互。
+    const version = await this.request({ category: 'query', payload: { type: 'get_scene_version' } });
+    if (generation !== this.generation) return;
+    if (version.type !== 'scene_version') {
+      this.emitState('unavailable');
+      throw new Error(version.type === 'error' ? version.payload.message : 'Invalid renderer response');
+    }
     const unlisten = await listen<EditorNotification>(EDITOR_NOTIFICATION_EVENT, (event) => {
       if (generation !== this.generation) {
         return;

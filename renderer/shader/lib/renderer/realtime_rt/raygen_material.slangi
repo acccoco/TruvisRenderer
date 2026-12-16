@@ -24,7 +24,7 @@ struct RtMaterialSample
     float3 roulette_throughput;
     /// true 表示材质采样已经终止路径。
     bool done;
-    /// 当前采样方向对应的 BRDF PDF，供后续 sky/emissive MIS 使用。
+    /// 当前采样方向对应的 BRDF PDF，供后续 sky MIS 使用。
     float brdf_pdf;
 
     /// 从同一个分支补偿后的 BSDF 权重生成两个度量，避免后续用巨大 eta 倒数抵消微小 radiance。

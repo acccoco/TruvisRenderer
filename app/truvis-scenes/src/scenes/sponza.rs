@@ -1,15 +1,12 @@
+use renderer_kit::camera::Camera;
+use truvis_asset::handle::{CoverageMode, MaterialClass, MeshAssetHandle, PrefabAssetHandle};
+use truvis_asset::material::MaterialData;
 use truvis_path::TruvisPath;
+use truvis_render_runtime::asset_imports::AssetImports;
+use truvis_render_runtime::asset_system::AssetSystem;
 use truvis_shader_binding::gpu;
 use truvis_world::GameWorld;
-use truvis_world::components::instance::Instance;
-use truvis_asset::handle::{CoverageMode, MaterialClass};
-use truvis_asset::material::MaterialData;
-use truvis_asset::handle::MeshAssetHandle;
-use truvis_render_runtime::asset_imports::{AssetImports, SceneImportHandle};
-use truvis_render_runtime::asset_system::AssetSystem;
 use truvis_world::procedural_mesh::ProceduralMeshKind;
-
-use renderer_kit::camera::Camera;
 
 use super::MaterialSamples;
 
@@ -33,7 +30,12 @@ const EMISSIVE_CUBE_MATRIX_CONFIG: EmissiveCubeMatrixConfig = EmissiveCubeMatrix
 impl SponzaScene {
     pub(super) const IMPORT_PATH: &'static str = "fbx/sponza/sponza.fbx";
 
-    pub(super) fn initialize(world: &mut GameWorld, assets: &mut AssetSystem, imports: &mut AssetImports, camera: &mut Camera) -> SceneImportHandle {
+    pub(super) fn initialize(
+        world: &mut GameWorld,
+        assets: &mut AssetSystem,
+        imports: &mut AssetImports,
+        camera: &mut Camera,
+    ) -> PrefabAssetHandle {
         camera.position = glam::vec3(2.7, 1.94, -0.64);
         camera.euler_yaw_deg = 90.0;
         camera.euler_pitch_deg = 0.0;
@@ -43,7 +45,7 @@ impl SponzaScene {
         Self::spawn_material_test_cubes(world, assets, &samples);
 
         log::info!("start load sponza model");
-        imports.import_scene(TruvisPath::assets(Self::IMPORT_PATH))
+        imports.load_prefab(assets, TruvisPath::assets(Self::IMPORT_PATH)).expect("invalid preset path")
     }
 
     fn spawn_material_test_cubes(world: &mut GameWorld, assets: &mut AssetSystem, samples: &MaterialSamples) {
@@ -58,13 +60,15 @@ impl SponzaScene {
         ];
 
         for (index, center) in centers.into_iter().enumerate() {
-            super::SceneInitializer::spawn(world, assets, Instance {
-                    name: format!("material-test-cube-{}", samples.name(index)),
-                    mesh: cube_mesh,
-                    materials: vec![samples.get(index)],
-                    transform: glam::Mat4::from_translation(center),
-                })
-                .expect("failed to register material test cube instance");
+            super::SceneInitializer::spawn(
+                world,
+                assets,
+                format!("material-test-cube-{}", samples.name(index)),
+                cube_mesh,
+                samples.get(index),
+                glam::Mat4::from_translation(center),
+            )
+            .expect("failed to register material test cube instance");
         }
 
         Self::spawn_emissive_cube_matrix(world, assets, cube_mesh);
@@ -104,17 +108,19 @@ impl SponzaScene {
                             y as f32 * EMISSIVE_CUBE_MATRIX_CONFIG.spacing.y,
                             z as f32 * EMISSIVE_CUBE_MATRIX_CONFIG.spacing.z,
                         );
-                    super::SceneInitializer::spawn(world, assets, Instance {
-                            name: format!("emissive-cube-matrix-{x}-{y}-{z}"),
-                            mesh: cube_mesh,
-                            materials: vec![emissive_materials[cube_index % emissive_materials.len()]],
-                            transform: glam::Mat4::from_scale_rotation_translation(
-                                glam::Vec3::splat(EMISSIVE_CUBE_MATRIX_CONFIG.cube_scale),
-                                glam::Quat::IDENTITY,
-                                center,
-                            ),
-                        })
-                        .expect("failed to register emissive cube instance");
+                    super::SceneInitializer::spawn(
+                        world,
+                        assets,
+                        format!("emissive-cube-matrix-{x}-{y}-{z}"),
+                        cube_mesh,
+                        emissive_materials[cube_index % emissive_materials.len()],
+                        glam::Mat4::from_scale_rotation_translation(
+                            glam::Vec3::splat(EMISSIVE_CUBE_MATRIX_CONFIG.cube_scale),
+                            glam::Quat::IDENTITY,
+                            center,
+                        ),
+                    )
+                    .expect("failed to register emissive cube instance");
                     cube_index += 1;
                 }
             }

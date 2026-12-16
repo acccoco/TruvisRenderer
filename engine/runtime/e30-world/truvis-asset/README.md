@@ -5,17 +5,12 @@ Runtime 的 `AssetImports` 在 update 边界将结果应用到 `AssetSystem`，�
 
 ## 组件与边界
 
-- `AssetLoadService` 分配短期 load handle，保存请求描述并收集 worker 的 `AssetLoadEvent`。
-- `AssetLoadWorker` 持有线程池和结果 channel，worker 只交付 owned 内存数据。
-- `TextureLoadDesc` / `SceneLoadDesc` 是任务输入，`TextureBytes`、`MeshData` 和
-  `RawSceneData` 是 CPU payload。`MaterialData` 持有长期纹理身份。
-- `TextureAssetHandle`、`MeshAssetHandle`、`MaterialAssetHandle` 在 Runtime 的共享 AssetSystem 内分配。
-
-`TextureLoadHandle` 和 `SceneLoadHandle` 只在加载阶段存在。它们不表示长期资源、GPU slot
-或 live runtime instance。CPU `Ready` 也不表示 GPU upload 或 descriptor publish 已完成。
-
-service 先完成请求诊断，再登记短期 handle 并派发；只从 worker channel 收集结果。
-完成时移除请求记录并交付一次事件；服务内不额外缓存事件或去重，长期身份由 AssetSystem 管理。
+- `AssetLoadService` 分配一次性的 `TextureLoadHandle` 或 `SceneLoadHandle`。请求描述交给 worker，服务只跟踪在途键。
+- `AssetLoadWorker` 持有线程池和 channel，直接交付 `LoadResult`。`update` 收回任务键，移交一次结果或错误。
+- [prefab.rs](src/prefab.rs) 定义 `ImportedModel` 的局部引用和 `PrefabData` 的共享资产绑定。
+  一个 glTF mesh 对应一份 `MeshData`，primitive 与 Submesh、材质槽按顺序一一对应。FBX 每个扁平实例成为一个根节点。
+- 长期身份由 Runtime 的 `AssetSystem` 分配。模型和纹理分别用 `LoadState<PrefabData>` 与 `LoadState<TextureData>` 保存结果。
+  模板就绪只要求可放入 World，纹理解码和 GPU 上传可以随后完成。
 
 worker 在完整 task 入口捕获可展开的 Rust panic（包括任务诊断），转为对应失败结果；
 不处理进程 abort 或 native 崩溃。销毁时等待已排队任务退出，等待路径不调用 logger。
@@ -48,13 +43,13 @@ GPU 的 min/mag 共用该值，固定 LOD 0，未独立支持 minFilter/mipmap�
 occlusion 也尚未进入 raw 材质；这些是已知跨层缺口，不能视为完整 glTF 材质支持。
 
 node 声明在资源 IO 前校验为无环、单父森林；同一 scene 的 root 不得重复或指向 child，
-同一 root 可用于不同 scenes。选择默认 scene，未指定时取第一项；无 scene 的资源库暂不接受。
-实例复制使用显式栈，保持原深度优先顺序与 `parent * local` 累积，不以调用栈限制层级深度。
+同一 root 可用于不同 scenes。保留全部 scene 和节点。未指定默认场景时选第一项，无 scene 时按声明顺序收集无父节点。
+World 放入时才用显式栈复制选中的根或子树，并按 `parent * local` 计算世界矩阵。
 
-选中 node 的 matrix/TRS 不得同时声明；rotation 必须为单位 quaternion，局部 matrix
+所有 node 的 matrix/TRS 不得同时声明；rotation 必须为单位 quaternion，局部 matrix
 必须有限、仿射且无 shear。累计 world matrix 可含 shear；实际发布的 mesh instance 必须
 能由当前 f32 求逆路径得到有限逆矩阵。glTF 本身允许零缩放，但本项目不发布奇异 mesh 实例。
-空 group 的零缩放仍可存在，未被选中 scene 访问的变换不在此入口求值。
+空 group 的零缩放仍可存在，放入前校验所选子树的最终矩阵。
 
 Reader 使用现有 node transform，不播放动画；skin 降级为“未蒙皮基础网格 + 现有 node
 transform”，不承诺 bind pose。morph 不求值，但 target 数量、权重长度与有限性仍须有效。
@@ -85,7 +80,8 @@ Assimp 颜色贴图优先 BASE_COLOR，缺省时使用 DIFFUSE；normal 使用 N
 UV0、identity、repeat、multiply/blend=1 和无 flags。非有限参数仍失败。embedded key（包括具名内嵌图片）不能被当作
 外部文件名。当前路径型 C ABI 仍不承载其它贴图类型、多 UV 或动画，不能声称完整格式支持。
 Assimp native 对 skin/morph/顶点色和动画警告后忽略，保留未蒙皮基础网格及现有 node
-transform，不承诺 bind pose。拒绝不完整/退化三角几何、非法引用与非有限数据。
+transform，不承诺 bind pose。检查索引、属性与数值后，Assimp 路径原地剔除三角化产生的精确零面积面并报告数量。
+不完整几何、全部退化的网格、非法引用与非有限数据仍然报错。
 UV0 只取前两个分量，缺失分量补零；静态节点矩阵按层级累计，不复制相机/灯光。额外未消费 UV 集忽略；native 的 XYZ tangent 不含 handedness，Rust 继续使用零切线
 标记交给现有 shader 重建，不宣称与烘焙切线等价。
 
@@ -114,18 +110,18 @@ buffer/image 共用严格 URI 解码：data URI 先解码 percent escape，再�
 不处理 URL authority。路径定位与文件存在性由 buffer 读取或 AssetImports 处理。
 
 图片解码不翻转行；glTF UV 保持原值，Assimp 继续由 C++ 导入阶段处理坐标约定。
-`TextureBytes` 校验 extent 和四通道元素数量，并根据 payload 推导 Vulkan format；HDR/EXR
+`TextureData` 校验 extent 和四通道元素数量，并根据 payload 推导 Vulkan format；HDR/EXR
 使用线性 RGBA16F，普通图片按显式 `Srgb`/`Linear` 解释为 RGBA8。
 
 文件输入按扩展名选择 decoder，embedded bytes 按内容识别，`mime_type` 仅用于诊断。
 普通图片包括 16 位整数图片，转为 RGBA8 时会量化；不保留原始整数精度。
 浮点图片只接受 Linear：loader 将负/非有限 RGB 清零、有限值限制到 binary16 范围；
-alpha 限制到 [0,1]，非有限 alpha 取 1。公开 `TextureBytes::new` 只校验尺寸与数量，
+alpha 限制到 [0,1]，非有限 alpha 取 1。公开 `TextureData::new` 只校验尺寸与数量，
 直接构造 F16 payload 的调用方仍负责数值语义。CPU 校验不证明 GPU 尺寸支持或分配成功。
 
 ## 相关入口
 
-- `asset_load_service.rs`：服务和 completion event。
+- `asset_load_service.rs`：服务和 LoadResult。
 - `asset_load_worker.rs`：后台任务调度。
 - `handle.rs`：load desc、load handle、CPU payload 和 raw scene 类型。
 - `gltf_scene_loader.rs` / `truvixx_scene_loader.rs`：格式导入任务。
