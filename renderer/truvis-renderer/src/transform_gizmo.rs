@@ -1,6 +1,6 @@
 use renderer_kit::{camera::Camera, input_state::InputState};
 
-use crate::overlay_geometry::OverlayGeometry;
+use crate::overlay::geometry::OverlayGeometry;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Axis {

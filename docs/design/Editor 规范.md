@@ -16,9 +16,12 @@ flowchart LR
     Web["React WebView"] --> Invoke["Tauri invoke"]
     Invoke --> App["app editor_ipc"]
     App --> Ports["bounded frontend ports"]
-    Ports --> Controller["App RenderThread Client"]
-    Controller --> World["GameWorld"]
-    World --> Notify["best-effort notification"]
+    Ports --> Controller["EditorController"]
+    Controller --> Adapter["WorldSceneAdapter"]
+    Automation["AutomationController"] --> Adapter
+    Adapter --> World["GameWorld"]
+    Adapter --> Assets["AssetSystem"]
+    Controller --> Notify["best-effort notification"]
     Notify --> Web
 ```
 
@@ -123,7 +126,7 @@ Web session 清理必须使旧分页、详情和材质回包失效；StrictMode 
 
 - [`editor_ipc.rs`](../../app/truvis-app/src/editor_ipc.rs)
 - [`client/editor_controller.rs`](../../app/truvis-app/src/client/editor_controller.rs)
-- [`truvis-editor-bridge`](../../renderer/editor/truvis-editor-bridge/src/)
+- [`truvis-editor-bridge`](../../app/editor/truvis-editor-bridge/src/)
 - [`app/editor/README.md`](../../app/editor/README.md)
 
 ## 一致性模型

@@ -4460,7 +4460,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "renderer-render-passes"
+name = "renderer-passes"
 version = "0.1.0"
 dependencies = [
  "ash",
@@ -4469,7 +4469,6 @@ dependencies = [
  "glam",
  "itertools 0.10.5",
  "log",
- "slotmap",
  "truvis-descriptor-layout-macro",
  "truvis-descriptor-layout-trait",
  "truvis-gfx",
@@ -4478,39 +4477,24 @@ dependencies = [
  "truvis-render-runtime",
  "truvis-renderer-shader-binding",
  "truvis-shader-manifest",
- "vk-mem",
 ]
 
 [[package]]
-name = "renderer-render-ui"
-version = "0.1.0"
-dependencies = [
- "imgui",
- "renderer-dlss",
- "renderer-imgui",
- "renderer-kit",
- "renderer-rendering",
- "truvis-render-runtime",
-]
-
-[[package]]
-name = "renderer-rendering"
+name = "renderer-subsystems"
 version = "0.1.0"
 dependencies = [
  "ash",
  "glam",
- "itertools 0.10.5",
  "log",
  "renderer-dlss",
  "renderer-kit",
- "renderer-render-passes",
+ "renderer-passes",
  "slotmap",
  "truvis-gfx",
  "truvis-render-foundation",
  "truvis-render-graph",
  "truvis-render-runtime",
  "truvis-renderer-shader-binding",
- "vk-mem",
 ]
 
 [[package]]
@@ -6366,7 +6350,6 @@ dependencies = [
  "slotmap",
  "tracy-client",
  "truvis-assimp-binding",
- "truvis-path",
 ]
 
 [[package]]
@@ -6389,7 +6372,6 @@ dependencies = [
 name = "truvis-descriptor-layout-macro"
 version = "0.1.0"
 dependencies = [
- "ash",
  "quote",
  "syn 2.0.111",
  "truvis-descriptor-layout-trait",
@@ -6477,7 +6459,6 @@ name = "truvis-render-graph"
 version = "0.1.0"
 dependencies = [
  "ash",
- "glam",
  "itertools 0.10.5",
  "log",
  "slotmap",
@@ -6495,11 +6476,8 @@ dependencies = [
  "log",
  "raw-window-handle",
  "tracy-client",
- "truvis-gfx",
  "truvis-logs",
- "truvis-render-foundation",
  "truvis-render-runtime",
- "truvis-world",
 ]
 
 [[package]]
@@ -6527,7 +6505,6 @@ dependencies = [
  "truvis-render-graph",
  "truvis-shader-binding",
  "truvis-shader-manifest",
- "truvis-utils",
  "truvis-world",
  "vk-mem",
 ]
@@ -6551,9 +6528,8 @@ dependencies = [
  "renderer-dlss",
  "renderer-imgui",
  "renderer-kit",
- "renderer-render-passes",
- "renderer-render-ui",
- "renderer-rendering",
+ "renderer-passes",
+ "renderer-subsystems",
  "slotmap",
  "truvis-asset",
  "truvis-gfx",
@@ -6562,7 +6538,6 @@ dependencies = [
  "truvis-render-loop",
  "truvis-render-runtime",
  "truvis-renderer-shader-binding",
- "truvis-shader-binding",
  "truvis-utils",
  "truvis-world",
  "vk-mem",
@@ -6678,7 +6653,6 @@ version = "0.1.0"
 dependencies = [
  "glam",
  "indexmap 2.12.1",
- "log",
  "slotmap",
  "truvis-asset",
  "truvis-shader-binding",

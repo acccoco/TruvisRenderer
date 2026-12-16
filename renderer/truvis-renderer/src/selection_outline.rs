@@ -2,7 +2,7 @@ use ash::vk;
 use slotmap::Key;
 
 use renderer_kit::subsystem::SubsystemLifecycle;
-use renderer_render_passes::effects::selection_outline::{
+use renderer_passes::effects::selection_outline::{
     SelectionOutlineCompositeRgPass, SelectionOutlineMaskRgPass, SelectionOutlinePass,
 };
 use renderer_kit::targets::ImageTarget;
@@ -14,7 +14,7 @@ use truvis_render_foundation::frame_label::FrameLabel;
 use truvis_render_foundation::handles::{GfxImageHandle, GfxImageViewHandle};
 use truvis_render_graph::render_graph::{RenderGraphBuilder, RgImageHandle, RgImageState};
 use truvis_render_runtime::bindings::global_descriptor_sets::GlobalDescriptorSets;
-use truvis_render_runtime::render_runtime::{
+use truvis_render_runtime::{
     RenderRuntimeInitCtx, RenderRuntimeRenderCtx, RenderRuntimeResizeCtx, RenderRuntimeShutdownCtx,
 };
 use truvis_render_runtime::resources::gfx_resource_registry::GfxResourceRegistry;

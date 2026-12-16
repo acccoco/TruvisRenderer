@@ -3,10 +3,7 @@
 use ash::vk::{self, Handle};
 use truvis_render_foundation::render_view::RenderView;
 use truvis_render_runtime::{
-    render_runtime_ctx::{
-        RenderFrameInput, RenderRuntimeInitCtx, RenderRuntimeResizeCtx, RenderRuntimeShutdownCtx,
-        RenderRuntimeUpdateCtx,
-    },
+    RenderFrameInput, RenderRuntimeInitCtx, RenderRuntimeResizeCtx, RenderRuntimeShutdownCtx, RenderRuntimeUpdateCtx,
     state::{frame_state::FrameRenderState, frame_timing::FrameTiming},
 };
 use truvis_streamline_binding::{StreamlineError, dlss};

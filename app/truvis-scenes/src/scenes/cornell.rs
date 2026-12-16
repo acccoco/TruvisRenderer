@@ -1,8 +1,7 @@
 use renderer_kit::camera::Camera;
 use truvis_asset::handle::PrefabAssetHandle;
 use truvis_path::TruvisPath;
-use truvis_render_runtime::asset_imports::AssetImports;
-use truvis_render_runtime::asset_system::AssetSystem;
+use truvis_render_runtime::assets::{AssetImports, AssetSystem};
 use truvis_shader_binding::gpu;
 use truvis_world::GameWorld;
 

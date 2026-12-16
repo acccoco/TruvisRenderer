@@ -19,7 +19,7 @@
   入口；winit 窗口层不知道具体 Renderer、内部子系统或 `RenderRuntime`。
 - RenderLoop 定义阶段边界；具体 Renderer 通过 `Renderer` 暴露固定 hook 点，并自行持有、编排 ImGui、camera/input、overlay 和具体渲染子系统。
 - `after_prepare` 是 Renderer 可选同步查询点，发生在 runtime prepare 完成后、render graph 组图前，用于调用同步 raycast 等依赖 GPU scene 快照的接口。
-- `SubsystemLifecycle` 属于 `renderer-kit`；具体 subsystem 属于 `renderer-imgui`、`renderer-rendering` 或各自 Renderer，本 crate 不知道它们的类型、顺序或数量。
+- `SubsystemLifecycle` 属于 `renderer-kit`；具体 subsystem 属于 `renderer-imgui`、`renderer-subsystems` 或各自 Renderer，本 crate 不知道它们的类型、顺序或数量。
 - GUI frame 构建、pass 贡献、overlay 和输入消费均通过具体类型由 Renderer 显式调用，不进入 `RenderLoop`。
 - winit backend 只负责窗口、事件循环和事件适配；本 crate 不依赖 `winit`，也不反向依赖线程宿主。
 

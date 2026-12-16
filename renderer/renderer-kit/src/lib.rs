@@ -1,7 +1,7 @@
-//! Renderer 层公共组件。
+//! Renderer 共用的子系统生命周期、相机输入、调试选择和 GPU 图像管理。
 //!
-//! 本 crate 只保存生命周期契约、相机/输入和与界面、渲染实现无关的纯 CPU 状态。
-//! ImGui、GPU pass 和具体渲染子系统位于各自独立的 Renderer crate，避免基础层反向依赖具体能力。
+//! `targets` 封装图像与 view 的创建、FIF 访问和显式释放，由具体子系统决定格式、用途及重建时机。
+//! 本层不依赖 ImGui、具体渲染算法或产品 Renderer。
 
 pub mod camera;
 pub mod camera_controller;

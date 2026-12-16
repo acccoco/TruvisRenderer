@@ -1,14 +1,15 @@
 # Web Editor
 
-`app/editor/web` 是 Truvis 的 React/TypeScript Tauri WebView 页面。CPU `GameWorld` 仍是唯一权威场景状态；
+`app/editor/web` 是 Truvis 的 React/TypeScript Tauri WebView 页面。`GameWorld` 持有节点、灯光和环境，`AssetSystem` 持有共享资产。
 Web 只保存可丢弃的 scene、selection 和 material 投影。
 
 ## 边界
 
-- `renderer/editor/truvis-editor-bridge`：Rust DTO、每请求 oneshot reply，以及 Frontend/Renderer 两端的有界 channel。
+- `app/editor/truvis-editor-bridge`：Rust DTO、每请求 oneshot reply，以及 Frontend/Renderer 两端的有界 channel。
 - `app/editor/web`：Vite + React + TypeScript 页面；真实 backend 只通过 Tauri invoke/event 访问。
 - `../truvis-app/src/editor_ipc.rs`：Tauri request、notification dispatcher、两秒 timeout 和 shutdown owner。
-- `app/truvis-app/src/client/editor_controller.rs`：RenderThread Client 中的 Editor DTO 到 `GameWorld` API 和 SlotMap handle 适配器。
+- [editor_controller.rs](../truvis-app/src/client/editor_controller.rs) 在 RenderThread 处理 Editor 请求、回复和通知。
+- [scene_adapter.rs](../truvis-app/src/client/scene_adapter.rs) 提供 Editor 与 Automation 共用的身份解析、场景查询和材质写入。
 - `app/truvis-app/src/client/desktop_command.rs`：RenderThread Client 中的本地特权命令消费者，不属于通用 Editor DTO。
 
 ```text
@@ -18,7 +19,7 @@ Tauri WebView
             <bounded in-process channels>
        -> TruvisAppClient (RenderThread)
             -> EditorController / DesktopCommandController / SceneInitializer
-                 -> GameWorld
+                 -> GameWorld / AssetSystem / AssetImports
 ```
 
 Bridge、Renderer 和 RenderThread Client 都禁止依赖 Tauri。`EditorIpc` 不解释领域请求；controller 不实现
@@ -26,12 +27,11 @@ Bridge、Renderer 和 RenderThread Client 都禁止依赖 Tauri。`EditorIpc` �
 
 ## 协议与 IPC
 
-Rust 协议类型定义在 `renderer/editor/truvis-editor-bridge/src/protocol/`，TypeScript 位于
-`app/editor/web/src/protocol/generated/`，由 `ts-rs` 生成，禁止手工修改。`create_editor_bridge` 返回
-`FrontendEndpoint` 与 `RendererEndpoint`：
+Rust 协议类型定义在 `app/editor/truvis-editor-bridge/src/protocol/`，TypeScript 位于
+`app/editor/web/src/protocol/generated/`，由 `ts-rs` 生成，禁止手工修改。`EndpointConfig::connect` 为 Editor 和 Automation 分别创建请求与通知队列。以下为 Editor 端点的配置。
 
 - request inbox 容量为 `256`，每个 request 携带独立 oneshot reply。
-- Renderer 每帧最多处理 `32` 条、最多使用 `500 μs`，只在 update 阶段访问 `GameWorld`。
+- `EditorController` 在 update 阶段消费请求。每帧最多接收 `32` 条，耗时达到 `500 μs` 后不再接收下一条。
 - notification outbox 容量为 `64`，队列满时允许丢弃。
 - `../truvis-app/capabilities/main-editor.json` 只允许 `main` WebView listen/unlisten notification event。
 - 页面保留一秒 `scene_version` 与 selection 轮询，以恢复刷新或事件丢失造成的投影失效。
@@ -40,7 +40,7 @@ Rust 协议类型定义在 `renderer/editor/truvis-editor-bridge/src/protocol/`�
 - 数值输入保留字符串草稿；空值、非有限值和 min/max 越界不提交，整数字段另检查整数。step 只控制微调步长，不限制手输精度；Enter 与失焦共用提交路径。Alpha Cutoff 允许 World 规定的非负大于 1 值。
 - native viewport cleanup 在途矩形完成后再发送零矩形，避免旧布局回包重新覆盖隐藏状态。
 
-`Choose HDRI` 是 Tauri-only 平台动作：完整 `PathBuf` 只经过 App/Renderer 之间的私有队列，WebView
+`Choose HDRI` 是 Tauri-only 平台动作：完整 `PathBuf` 只经过 App 主线程与 RenderThread Client 之间的私有队列，WebView
 只接收文件名和 accepted/cancelled/error。accepted 不表示 decode、GPU upload 或 Alias distribution 已完成。
 
 ## Instance Inspector

@@ -9,16 +9,14 @@ renderer-dlss = { workspace = true }
 truvis-render-loop = { workspace = true }
 renderer-kit = { workspace = true }
 renderer-imgui = { workspace = true }
-renderer-render-passes = { workspace = true }
-renderer-rendering = { workspace = true }
-renderer-render-ui = { workspace = true }
+renderer-passes = { workspace = true }
+renderer-subsystems = { workspace = true }
 truvis-gfx = { workspace = true }
 truvis-render-runtime = { workspace = true }
 truvis-render-foundation = { workspace = true }
 truvis-render-graph = { workspace = true }
 truvis-asset = { workspace = true }
 truvis-world = { workspace = true }
-truvis-shader-binding = { workspace = true }
 truvis-renderer-shader-binding = { workspace = true }
 truvis-utils = { workspace = true }
 

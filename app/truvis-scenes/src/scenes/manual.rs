@@ -1,13 +1,13 @@
 use renderer_kit::camera::Camera;
-use truvis_asset::handle::{CoverageMode, MaterialAssetHandle, MaterialClass, MeshAssetHandle, TextureColorSpace};
-use truvis_asset::material::MaterialData;
+use truvis_asset::handle::{MaterialAssetHandle, MeshAssetHandle};
+use truvis_asset::material::{CoverageMode, MaterialClass, MaterialData};
 use truvis_asset::material_texture::{TextureChannel, TextureSlot};
+use truvis_asset::procedural_mesh::ProceduralMeshKind;
+use truvis_asset::texture::TextureColorSpace;
 use truvis_path::TruvisPath;
-use truvis_render_runtime::asset_imports::AssetImports;
-use truvis_render_runtime::asset_system::AssetSystem;
+use truvis_render_runtime::assets::{AssetImports, AssetSystem};
 use truvis_shader_binding::gpu;
 use truvis_world::GameWorld;
-use truvis_world::procedural_mesh::ProceduralMeshKind;
 
 use super::MaterialSamples;
 
@@ -84,7 +84,7 @@ impl ManualScene {
         ];
 
         for (x, (name, path, coverage)) in Self::COLUMN_CENTERS.into_iter().zip(specs) {
-            let texture = imports.import_texture(assets, TruvisPath::assets(path), TextureColorSpace::Srgb)
+            let texture = imports.load_texture(assets, TruvisPath::assets(path), TextureColorSpace::Srgb)
                 .unwrap_or_else(|error| panic!("failed to import manual texture '{path}': {error}"));
             let mut data = MaterialData {
                 name: format!("manual-texture-{name}"),

@@ -1,6 +1,6 @@
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
-use crate::{SceneEditError, components::transform::TransformTrs};
+use crate::{SceneEditError, TransformTrs};
 
 /// 只保存本次编辑的字段；不把 Editor 的旧快照写回正在被 Gizmo 修改的灯光。
 #[derive(Clone, Copy, Default)]

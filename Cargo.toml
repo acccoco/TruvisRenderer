@@ -15,13 +15,13 @@ members = [
     "engine/runtime/e10-gfx/truvis-gfx",
     "engine/runtime/e10-gfx/truvis-descriptor-layout-macro",
     "engine/runtime/e10-gfx/truvis-descriptor-layout-trait",
+    # runtime asset / world
+    "engine/runtime/e20-asset/truvis-asset",
+    "engine/runtime/e30-world/truvis-world",
     # runtime render
     "engine/runtime/e40-render/truvis-render-foundation",
     "engine/runtime/e40-render/truvis-render-graph",
     "engine/runtime/e40-render/truvis-render-runtime",
-    # runtime world
-    "engine/runtime/e30-world/truvis-asset",
-    "engine/runtime/e30-world/truvis-world",
     # runtime render loop
     "engine/runtime/e50-render-loop/truvis-render-loop",
     # runtime platform
@@ -35,17 +35,16 @@ members = [
     "cxx/bindings/truvis-vk-binding",
     # renderer
     "renderer/truvis-renderer",
-    "renderer/editor/truvis-editor-bridge",
     "renderer/renderer-kit",
     "renderer/renderer-imgui",
     "renderer/renderer-dlss",
-    "renderer/renderer-render-passes",
-    "renderer/renderer-rendering",
-    "renderer/renderer-render-ui",
+    "renderer/renderer-passes",
+    "renderer/renderer-subsystems",
     "renderer/samples/triangle-renderer",
     "renderer/samples/shader-toy-renderer",
-    # app
     "renderer/shader/truvis-renderer-shader-binding",
+    # app
+    "app/editor/truvis-editor-bridge",
     "app/truvis-app",
     "app/truvis-scenes",
     "app/samples/triangle-app",
@@ -67,9 +66,7 @@ panic = 'abort'    # panic 时直接终止，进一步减小体积
 
 [workspace.dependencies]
 # tools
-truvis-fetch-res = { path = "engine/tools/truvis-fetch-res" }
 truvis-shader-binding-codegen = { path = "engine/tools/truvis-shader-binding-codegen" }
-truvis-shader-build = { path = "engine/tools/truvis-shader-build" }
 truvis-cxx-binding-build = { path = "engine/tools/truvis-cxx-binding-build" }
 # runtime foundation
 truvis-logs = { path = "engine/runtime/e00-foundation/truvis-logs" }
@@ -80,31 +77,31 @@ truvis-shader-manifest = { path = "engine/runtime/e00-foundation/truvis-shader-m
 truvis-gfx = { path = "engine/runtime/e10-gfx/truvis-gfx" }
 truvis-descriptor-layout-macro = { path = "engine/runtime/e10-gfx/truvis-descriptor-layout-macro" }
 truvis-descriptor-layout-trait = { path = "engine/runtime/e10-gfx/truvis-descriptor-layout-trait" }
+# runtime asset / world
+truvis-asset = { path = "engine/runtime/e20-asset/truvis-asset" }
+truvis-world = { path = "engine/runtime/e30-world/truvis-world" }
 # runtime render
 truvis-render-foundation = { path = "engine/runtime/e40-render/truvis-render-foundation" }
 truvis-render-graph = { path = "engine/runtime/e40-render/truvis-render-graph" }
 truvis-render-runtime = { path = "engine/runtime/e40-render/truvis-render-runtime" }
-# runtime world
-truvis-asset = { path = "engine/runtime/e30-world/truvis-asset" }
-truvis-world = { path = "engine/runtime/e30-world/truvis-world" }
 # runtime render loop
 truvis-render-loop = { path = "engine/runtime/e50-render-loop/truvis-render-loop" }
 # runtime platform
 truvis-render-thread = { path = "engine/runtime/e60-platform/truvis-render-thread" }
 truvis-winit-host = { path = "engine/runtime/e60-platform/truvis-winit-host" }
-# app
+# renderer
 renderer-kit = { path = "renderer/renderer-kit" }
 renderer-imgui = { path = "renderer/renderer-imgui" }
 renderer-dlss = { path = "renderer/renderer-dlss" }
-renderer-render-passes = { path = "renderer/renderer-render-passes" }
-renderer-rendering = { path = "renderer/renderer-rendering" }
-renderer-render-ui = { path = "renderer/renderer-render-ui" }
+renderer-passes = { path = "renderer/renderer-passes" }
+renderer-subsystems = { path = "renderer/renderer-subsystems" }
 truvis-renderer-shader-binding = { path = "renderer/shader/truvis-renderer-shader-binding" }
 truvis-renderer = { path = "renderer/truvis-renderer" }
-truvis-scenes = { path = "app/truvis-scenes" }
-truvis-editor-bridge = { path = "renderer/editor/truvis-editor-bridge" }
 triangle-renderer = { path = "renderer/samples/triangle-renderer" }
 shader-toy-renderer = { path = "renderer/samples/shader-toy-renderer" }
+# app
+truvis-scenes = { path = "app/truvis-scenes" }
+truvis-editor-bridge = { path = "app/editor/truvis-editor-bridge" }
 # shader
 truvis-shader-binding = { path = "engine/shader/truvis-shader-binding" }
 # cxx
@@ -147,7 +144,6 @@ base64 = "0.22.1"
 half = "2.7.1"
 # 接受 glTF 必需的灯光扩展；当前 loader 不将其转换为场景光源。
 gltf = { version = "1.0.0", features = ["KHR_lights_punctual", "KHR_materials_ior", "KHR_materials_transmission", "KHR_materials_emissive_strength", "KHR_texture_transform", "extensions"] }
-tobj = "4.0.3"
 serde = { version = "1.0.152", features = ["derive"] }
 serde_json = "1.0.91"
 ts-rs = "12.0"
@@ -157,7 +153,6 @@ ts-rs = "12.0"
 ###########################################################
 log = "0.4.0"
 env_logger = "0.11.8"
-colored = "2"
 anstyle = "1.0.10"
 anstream = "0.6.21"
 tracy-client = "0.18.4"
@@ -175,7 +170,6 @@ axum = "0.8"
 # 高性能哈希表，支持代际索引
 slotmap = "1.0.7"
 indexmap = "2.12.1"
-uuid = { version = "1.16.0", features = ["v4"] }
 
 ###########################################################
 # 开发工具 (Development Tools)
@@ -185,7 +179,6 @@ anyhow = "1.0.84"
 # 宏开发
 syn = { version = "2.0", features = ["full"] }
 quote = "1.0"
-proc-macro2 = "1.0"
 # C/C++ 绑定生成
 bindgen = "0.72.1"
 
@@ -195,16 +188,9 @@ bindgen = "0.72.1"
 bytemuck = { version = "1.16.0", features = ["derive"] }
 itertools = "0.10.5"
 enum-map = "2.7.3"
-array-init = "2.1.0"
-include_dir = "0.7.3"
-lazy_static = "1.4.0"
 walkdir = "2.5.0"
 sha2 = "0.10.9"
-bitflags = "2.3.2"
-scopeguard = "1.2.0"
 chrono = "0.4.38"
-rand = "0.8.5"
-rand_derive = "0.5.0"
 reqwest = { version = "0.11", features = ["blocking"] }
 zip = "0.6"
 sevenz-rust2 = { version = "0.24.1", default-features = false, features = ["util"] }

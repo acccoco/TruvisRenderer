@@ -1,6 +1,6 @@
 use truvis_asset::handle::MaterialAssetHandle;
 
-use crate::asset_system::mesh_geometry::MeshRenderData;
+use crate::assets::mesh_geometry::MeshRenderData;
 
 /// Instance 在 GPU scene instance buffer 中的稳定 slot。
 ///

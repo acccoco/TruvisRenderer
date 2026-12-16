@@ -132,7 +132,7 @@ Runtime shutdown 前，Renderer 必须先释放 SHARC pipeline、buffer 和 desc
 
 ## 实现入口
 
-- [`renderer_rendering/realtime`](../../renderer/renderer-rendering/src/realtime/mod.rs)
+- [`renderer_subsystems/realtime`](../../renderer/renderer-subsystems/src/realtime/mod.rs)
 - [`realtime shader`](../../renderer/shader/lib/renderer/realtime_rt/)
 - [`render configuration`](render-configuration-and-temporal-state.md)
 - [`resource lifecycle`](资源生命周期与显式销毁.md)

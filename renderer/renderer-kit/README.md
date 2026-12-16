@@ -1,6 +1,6 @@
 # renderer-kit
 
-`renderer-kit` 是 Renderer 域的基础能力层，提供生命周期契约、相机与输入状态，以及跨渲染子系统复用的图像分配。
+`renderer-kit` 是 Renderer 域的基础能力层，提供生命周期契约、相机与输入状态、调试选择及跨渲染子系统复用的 GPU 图像分配与释放。具体 Pass、渲染算法和产品 UI 由上层模块实现。
 
 ## 主要职责
 
@@ -36,10 +36,10 @@ InputManager reset 不会隐式取消 CameraController；拥有两者的 Rendere
 `update_with_wheel_zoom` 启用完整中键、Shift+中键和滚轮控制，调用者必须在 after_prepare
 消费三类查询。Triangle/ShaderToy 使用前者，Truvis 使用后者。
 
-- 不依赖 `imgui`、`renderer-render-passes`、`truvis-renderer-shader-binding` 或任何具体渲染 subsystem。
+- 不依赖 `imgui`、`renderer-passes`、`truvis-renderer-shader-binding` 或任何具体渲染 subsystem。
 - 不拥有具体 Renderer state、GUI backend、render controls、GPU pass、realtime/offline targets，也不提供可执行入口。
 - `DebugImageSelection::selected_id()` 在可见性关闭时返回 `None`；`normalize_options()` 在模式切换或窗口隐藏时仍可由 Renderer 显式调用。
-- `renderer-imgui` 持有 ImGui context、字体、backend 与选择器视图；`renderer-rendering` 持有具体 rendering subsystem 及其长期 GPU 资源。
+- `renderer-imgui` 持有 ImGui context、字体、backend 与选择器视图；`renderer-subsystems` 持有具体 rendering subsystem 及其长期 GPU 资源。
 - 纯 UI overlay、camera 和 input 不需要实现 `SubsystemLifecycle`；生命周期 trait 不引入 registry、visitor、动态分发或自动调度。
 - 相机状态属于 Renderer；runtime 只消费 `RenderView`，不依赖相机控制策略。中键 pivot、Shift+中键拖拽与滚轮锚点状态留在 `CameraController`，同步 raycast 仍由具体 Renderer 在 `after_prepare` 阶段执行。
 

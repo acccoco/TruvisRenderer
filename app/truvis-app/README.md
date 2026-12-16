@@ -12,7 +12,8 @@ WebView、原生嵌入 viewport、`EditorIpc`、文件对话框和主线程关�
 - timeout 只结束 WebView 等待，已入队 CPU command 仍可能在后续 RenderThread tick 执行；
   scene version/query 是恢复入口，不能把 response timeout 当成 mutation rollback 或 GPU 完成。
 - `mcp_server`：实现由桌面启动开关控制的 loopback Streamable HTTP MCP；工具请求只进入
-  有界 Automation endpoint，由 RenderThread 的 `WorldAutomationController` 修改 CPU scene。
+  有界 Automation endpoint，由 RenderThread 的 `AutomationController` 修改 CPU scene。
+- [`client/scene_adapter.rs`](src/client/scene_adapter.rs) 提供共享的场景查询、版本检查和材质编辑。Editor 和 Automation 分别包装返回值，保持协议独立。
 - `main` / `build.rs` / Tauri 配置：提供桌面应用启动与打包入口。
 - 场景转换工具位于根目录 [`scripts/scene/export_gltf.py`](../../scripts/scene/export_gltf.py)，不属于应用壳的运行时职责。
 

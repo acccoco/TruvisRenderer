@@ -3,7 +3,7 @@
 //! [`Renderer`] 表达具体产品或 sample 可以填充的渲染业务阶段；[`RenderLoop`](crate::RenderLoop)
 //! 是唯一完整帧骨架，并负责把 `RenderRuntime` 的生命周期阶段裁剪成 hook ctx。
 
-use truvis_render_runtime::render_runtime::{
+use truvis_render_runtime::{
     RenderFrameInput, RenderRuntimeInitCtx, RenderRuntimeRayCastCtx, RenderRuntimeRenderCtx, RenderRuntimeResizeCtx,
     RenderRuntimeShutdownCtx, RenderRuntimeUpdateCtx,
 };

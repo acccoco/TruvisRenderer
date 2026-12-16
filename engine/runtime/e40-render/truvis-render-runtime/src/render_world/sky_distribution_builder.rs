@@ -5,10 +5,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use truvis_asset::handle::{TextureAssetHandle, TextureData};
+use truvis_asset::handle::TextureAssetHandle;
+use truvis_asset::texture::TextureData;
 use truvis_shader_binding::gpu;
 
-use crate::resources::gpu_asset_upload_queue::SkyDistributionBuild;
+use crate::resources::transfer_upload_queue::SkyDistributionBuild;
 
 const MAX_DISTRIBUTION_WIDTH: u32 = 4096;
 const MAX_DISTRIBUTION_HEIGHT: u32 = 2048;

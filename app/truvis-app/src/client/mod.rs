@@ -1,23 +1,25 @@
 //! Truvis App 在 RenderThread 上运行的场景与 Editor 业务 Client。
 
+mod automation_controller;
 mod desktop_command;
 mod editor_controller;
-mod world_automation_controller;
+mod scene_adapter;
 
 use renderer_kit::camera::Camera;
 use truvis_editor_bridge::{
-    AutomationFrontendEndpoint, AutomationRendererEndpoint, EditorBridgeConfig, EditorFrontendEndpoint,
-    EditorRendererEndpoint, create_automation_bridge, create_editor_bridge,
+    AutomationFrontendEndpoint, AutomationRendererEndpoint, EditorFrontendEndpoint, EditorRendererEndpoint,
+    EndpointConfig,
 };
-use truvis_renderer::RendererClient;
-use truvis_renderer::{SceneSelection, SelectionChange};
+use truvis_render_runtime::assets::{AssetImports, AssetSystem};
+use truvis_renderer::{RendererClient, SceneSelection, SelectionChange};
 use truvis_scenes::{InitialScene, SceneInitializer};
-use truvis_render_runtime::asset_imports::AssetImports;
-use truvis_render_runtime::asset_system::AssetSystem;
 use truvis_world::GameWorld;
 
-use self::desktop_command::DesktopCommandController;
-use self::editor_controller::{EditorController, EditorControllerConfig};
+use self::{
+    automation_controller::AutomationController,
+    desktop_command::DesktopCommandController,
+    editor_controller::{EditorController, EditorControllerConfig},
+};
 
 pub(crate) use self::desktop_command::DesktopCommandSender;
 
@@ -25,20 +27,24 @@ pub(crate) use self::desktop_command::DesktopCommandSender;
 ///
 /// `frontend_editor` 和 sender 留在 Tauri 主线程；`client_ports` 只随 Renderer factory
 /// 移入 RenderThread，避免 App 主线程持有 CPU scene 或请求 receiver。
-pub(crate) struct TruvisAppWiring {
+pub(crate) struct TruvisAppWiring
+{
     pub(crate) frontend_editor: EditorFrontendEndpoint,
     pub(crate) frontend_automation: AutomationFrontendEndpoint,
     pub(crate) client_ports: TruvisAppClientPorts,
     pub(crate) desktop_command_sender: DesktopCommandSender,
 }
 
-impl TruvisAppWiring {
-    pub(crate) fn new(config: EditorBridgeConfig) -> Self {
-        let (frontend_editor, editor) = create_editor_bridge(config);
-        let (frontend_automation, automation) = create_automation_bridge(truvis_editor_bridge::EndpointConfig {
+impl TruvisAppWiring
+{
+    pub(crate) fn new(config: EndpointConfig) -> Self
+    {
+        let (frontend_editor, editor) = config.connect();
+        let (frontend_automation, automation) = EndpointConfig {
             request_capacity: 64,
             notification_capacity: 16,
-        });
+        }
+        .connect();
         let (desktop_command_sender, desktop_commands) = DesktopCommandController::create();
         Self {
             frontend_editor,
@@ -54,33 +60,45 @@ impl TruvisAppWiring {
 }
 
 /// 只包含 RenderThread 侧 receiver 的 Client 构造输入。
-pub(crate) struct TruvisAppClientPorts {
+pub(crate) struct TruvisAppClientPorts
+{
     editor: EditorRendererEndpoint,
     automation: AutomationRendererEndpoint,
     desktop_commands: DesktopCommandController,
 }
 
 /// 运行在 RenderThread 上的 Truvis 产品业务 Client。
-pub(crate) struct TruvisAppClient {
+pub(crate) struct TruvisAppClient
+{
     scene: SceneInitializer,
     editor: EditorController,
-    automation: world_automation_controller::WorldAutomationController,
+    automation: AutomationController,
     desktop_commands: DesktopCommandController,
 }
 
-impl TruvisAppClient {
-    pub(crate) fn new(ports: TruvisAppClientPorts, initial_scene: InitialScene) -> Self {
+impl TruvisAppClient
+{
+    pub(crate) fn new(ports: TruvisAppClientPorts, initial_scene: InitialScene) -> Self
+    {
         Self {
             scene: SceneInitializer::new(initial_scene),
             editor: EditorController::new(ports.editor, EditorControllerConfig::default()),
-            automation: world_automation_controller::WorldAutomationController::new(ports.automation),
+            automation: AutomationController::new(ports.automation),
             desktop_commands: ports.desktop_commands,
         }
     }
 }
 
-impl RendererClient for TruvisAppClient {
-    fn initialize(&mut self, world: &mut GameWorld, assets: &mut AssetSystem, imports: &mut AssetImports, camera: &mut Camera) {
+impl RendererClient for TruvisAppClient
+{
+    fn initialize(
+        &mut self,
+        world: &mut GameWorld,
+        assets: &mut AssetSystem,
+        imports: &mut AssetImports,
+        camera: &mut Camera,
+    )
+    {
         self.scene.initialize(world, assets, imports, camera);
     }
 
@@ -90,7 +108,8 @@ impl RendererClient for TruvisAppClient {
         assets: &mut AssetSystem,
         imports: &mut AssetImports,
         selection: Option<SceneSelection>,
-    ) -> Option<SelectionChange> {
+    ) -> Option<SelectionChange>
+    {
         self.scene.update(world, assets);
 
         let desktop_update = self.desktop_commands.process_next(world, assets, imports);
@@ -102,11 +121,13 @@ impl RendererClient for TruvisAppClient {
         change
     }
 
-    fn on_selection_changed(&mut self, selection: Option<SelectionChange>) {
+    fn on_selection_changed(&mut self, selection: Option<SelectionChange>)
+    {
         self.editor.notify_selection_changed(selection);
     }
 
-    fn shutdown(&mut self) {
+    fn shutdown(&mut self)
+    {
         self.desktop_commands.shutdown();
         self.editor.shutdown();
         self.automation.shutdown();

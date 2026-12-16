@@ -7,10 +7,10 @@
 use truvis_gfx::gfx::{GfxQueueCtx, GfxResourceCtx};
 use truvis_render_foundation::render_scene_view::RenderSceneView;
 use truvis_render_runtime::present::swapchain_presenter::PresentView;
-use truvis_render_runtime::render_runtime::{
+use truvis_render_runtime::{
     RenderRuntimeInitCtx, RenderRuntimeRenderCtx, RenderRuntimeResizeCtx, RenderRuntimeShutdownCtx,
 };
-use truvis_render_runtime::render_runtime_ctx::RenderPassRecordCtx;
+use truvis_render_runtime::RenderPassRecordCtx;
 
 /// 需要显式初始化和释放资源的 Renderer 内部子系统生命周期。
 ///

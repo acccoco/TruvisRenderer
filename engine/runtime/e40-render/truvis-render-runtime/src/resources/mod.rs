@@ -2,4 +2,4 @@
 
 pub mod cmd_allocator;
 pub mod gfx_resource_registry;
-pub(crate) mod gpu_asset_upload_queue;
+pub(crate) mod transfer_upload_queue;

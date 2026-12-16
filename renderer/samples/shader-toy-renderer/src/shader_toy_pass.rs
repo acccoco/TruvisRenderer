@@ -16,7 +16,7 @@ use truvis_gfx::{
         shader::GfxShaderStageInfo,
     },
 };
-use truvis_render_runtime::render_runtime_ctx::RenderPassRecordCtx;
+use truvis_render_runtime::RenderPassRecordCtx;
 use truvis_shader_manifest::ShaderArtifactPath;
 
 #[derive(Debug, Clone, Copy, Enum)]

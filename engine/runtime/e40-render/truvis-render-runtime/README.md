@@ -105,7 +105,7 @@ selection 与同步 raycast 只查询当前 prepare 快照，
 调用方必须使用当前帧上下文的 label；slot 反查表不提供旧 FIF 的历史查询。
 
 - `GameWorld` 保存层级和绑定、灯光和环境，用变更批次与 revision 驱动本 World 的 prepare。
-  `AssetImports` 消费 `AssetLoadService` 结果，向 `AssetSystem` 登记资源。场景实例化由上层调用。
+  `AssetImports` 消费 `AssetLoadWorker` 返回的 `LoadResult`，向 `AssetSystem` 登记资源。场景实例化由上层调用。
 
 - `GfxResourceRegistry` 承载 manager-owned GPU image/buffer/view 生命周期。
   延迟释放每个有效 handle 只保留最新退役帧，null/stale 请求不入队；重复请求不能提前释放。
@@ -159,17 +159,16 @@ selection 与同步 raycast 只查询当前 prepare 快照，
 
 ## 对外接口
 
-- crate 生命周期入口保持在 `present`、`render_runtime_ctx` 和 `render_runtime`；
-  Renderer 层相机不属于 runtime 公共 API，prepare 阶段只接收 `RenderFrameInput` 快照。
+- crate 根直接导出 `RenderRuntime`、`RenderFrameInput` 和各阶段 Ctx。实现位于 [runtime.rs](src/runtime.rs) 和 [context.rs](src/context.rs)，present 契约位于 `present`。
+- [assets/](src/assets/) 公开 `AssetSystem` 和 `AssetImports` 等 CPU 资产接口。只有 `AssetImports` 分配任务键，模型和纹理各用一张 `SlotMap` 记录目标。GPU Store 与材质表由 Runtime 管理。
+- Renderer 持有相机，prepare 阶段只接收 `RenderFrameInput` 快照。
 - runtime-owned render state 通过 `state::{frame_state, frame_timing}` 模块公开；DLSS 类型在 Renderer pass 层，
   `TruvisRenderer` 负责其配置、能力、资源和 temporal state。
 - GPU resource owner 通过 `resources` 模块公开，包括 `GfxResourceRegistry` 和 `CmdAllocator`；staging 由实际上传 owner 持有并按对应提交的完成条件回收。
 - shader-visible binding owner 通过 `bindings` 模块公开，包括 `ShaderBindingSystem`、`GlobalDescriptorSets`、`BindlessManager` 和 `PerFrameGpuData`。
   `BindlessManager` 只提供 sampled-image SRV 注册与 FIF 延迟回收，不提供 combined-image-sampler 或 storage-image 表。
-- render-side asset managers、instance manager、`RenderWorld` 数据结构和 prepare 辅助逻辑都是 runtime 私有实现；
+- GPU 资产存储、实例表、`RenderWorld` 数据结构和 prepare 辅助逻辑都是 runtime 私有实现；
   render-side scene owner、resolver trait 和环境绑定快照都收敛在私有 `render_world` 模块。
-- 生命周期 Ctx 在 `render_runtime_ctx` 模块定义，并由 `render_runtime` 重新导出；
-  调用方仍通过 `truvis_render_runtime::render_runtime::*Ctx` 使用这些阶段契约。
 - `RenderRuntimeRenderCtx` 暴露 `RenderPassRecordCtx`、scene/selection/present 只读视图、timeline
   和 device/resource/queue/设备查询能力；不暴露 texture/mesh manager owner，pass 不能绕过
   runtime 私有 bridge 读取上传缓存。只读 scene 不等于禁止调用底层 GPU 分配或提交接口。
@@ -189,7 +188,7 @@ selection 与同步 raycast 只查询当前 prepare 快照，
   在剩余时间大于 1 ms 时短周期 `park_timeout(1 ms)`，最后 1 ms 内有界自旋；重负载超过间隔时不额外等待、不补帧。
 - `begin_frame` 是每帧资源回收入口：由 `FrameTiming` 一次采样更新 delta/total time、等待当前 FIF slot、重置 frame command pool、
   清理延迟释放队列，并把当前 frame id 传给 bindless 与 AssetSystem 和 RenderWorld 内部 manager；旧 sky distribution
-  跨过 FIF 窗口后由 `GfxResourceRegistry` 销毁。AssetLoadService 事件在 update 入口由 AssetImports 收敛。
+  跨过 FIF 窗口后由 `GfxResourceRegistry` 销毁。后台结果在 update 入口由 `AssetImports` 消费。
 - `update_phase` 同步 present extent 到 `FrameRenderState`、acquire 当前 swapchain image，并返回 CPU update Ctx。具体窗口尺寸 render target 由 Renderer/子系统在 init/resize/shutdown 阶段管理。
 - Renderer update 结束后，`RenderLoop` 调用 `sync_render_extent`，把 Renderer 提交的中性内部尺寸请求
   应用到 `FrameRenderState`；如果 target 尺寸变化，则返回 resize Ctx 交给 Renderer 编排子系统重建。
@@ -238,7 +237,7 @@ selection 与同步 raycast 只查询当前 prepare 快照，
 ## 同步与稳定性约束
 
 - runtime 全局 FIF timeline 确保 frame command pool 与延迟释放资源不会覆盖 GPU 仍在读取的数据。
-- `GpuAssetUploadQueue` 使用一套 transfer command pool 与 timeline semaphore，按 FIFO 完成 texture image 和
+- `TransferUploadQueue` 使用一套 transfer command pool 与 timeline semaphore，按 FIFO 完成 texture image 和
   sky structured-buffer copy，不阻塞帧循环。sky buffer copy 后建立
   `TRANSFER_WRITE -> SHADER_READ` barrier，timeline 完成前 device address 不写入 scene root。
 - 真实天空 Alias distribution 上限为 `4096x2048`、8,388,608 entries、约 128 MiB；

@@ -15,8 +15,8 @@ app ──> renderer ──> engine
 ## 三层职责
 
 - `engine/`：通用 Runtime、`RenderLoop`、`RenderThread`、RenderGraph、GameWorld、Vulkan RHI、窗口宿主及 shader 基础设施。Engine 不知道具体 Renderer 或 Tauri。
-- `renderer/`：具体 Renderer、Subsystem、Pass、Shader、产品 overlay 和 transport-neutral typed ports。`TruvisRenderer`、Triangle 和 ShaderToy Renderer 都属于此层；Truvis 与 Cornell App 共用完整的 `TruvisRenderer`。
-- `app/`：Tauri Editor 与 standalone sample 的启动壳，以及可注入 Renderer、运行在 RenderThread 上的产品业务 Client。Tauri `invoke/emit/AppHandle`、dialog、WebView、capabilities 和 timeout 只存在 App 主线程。
+- `renderer/`：具体 Renderer、Subsystem、Pass、Shader、产品 overlay 和 `RendererClient` 接口。`TruvisRenderer`、Triangle 和 ShaderToy Renderer 都属于此层；Truvis 与 Cornell App 共用完整的 `TruvisRenderer`。
+- `app/`：Tauri Editor 与 standalone sample 的启动壳、Editor 与 Automation 的协议和通信端点，以及可注入 Renderer、运行在 RenderThread 上的产品业务 Client。Tauri `invoke/emit/AppHandle`、dialog、WebView、capabilities 和 timeout 只存在 App 主线程。
 
 ## 设计文档
 
@@ -46,6 +46,9 @@ app ──> renderer ──> engine
 ## 模块入口
 
 - [`engine/README.md`](../engine/README.md)：Engine 目录与 crate 导航。
+- [`truvis-asset`](../engine/runtime/e20-asset/truvis-asset/README.md) 定义资产身份、CPU 数据、模型导入和后台解码。
+- [`truvis-world`](../engine/runtime/e30-world/truvis-world/README.md) 管理可编辑场景及 Prefab 实例化。
+- [`truvis-render-runtime`](../engine/runtime/e40-render/truvis-render-runtime/README.md) 协调加载、登记、上传和 GPU 退役。
 - [`cxx/README.md`](../cxx/README.md)：native project、CXX module、构建工具与 Rust binding。
 - [`renderer/README.md`](../renderer/README.md)：Renderer 层职责和组成。
 - [`renderer/truvis-renderer/README.md`](../renderer/truvis-renderer/README.md)：`TruvisRenderer`、RendererClient 注入边界和 pass 编排。

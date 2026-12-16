@@ -1,0 +1,20 @@
+[package]
+name = "renderer-subsystems"
+version = "0.1.0"
+edition = "2024"
+description = "Realtime/offline render subsystems and their persistent GPU resources"
+
+[dependencies]
+renderer-dlss = { workspace = true }
+renderer-kit = { workspace = true }
+renderer-passes = { workspace = true }
+truvis-gfx = { workspace = true }
+truvis-render-foundation = { workspace = true }
+truvis-render-graph = { workspace = true }
+truvis-render-runtime = { workspace = true }
+truvis-renderer-shader-binding = { workspace = true }
+
+ash = { workspace = true }
+glam = { workspace = true }
+log = { workspace = true }
+slotmap = { workspace = true }

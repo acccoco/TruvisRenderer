@@ -3,11 +3,11 @@ mod manual;
 mod sponza;
 
 use renderer_kit::camera::Camera;
-use truvis_asset::handle::{CoverageMode, LoadState, MaterialAssetHandle, MaterialClass, MeshAssetHandle, PrefabAssetHandle};
-use truvis_asset::material::MaterialData;
+use truvis_asset::handle::{MaterialAssetHandle, MeshAssetHandle, PrefabAssetHandle};
+use truvis_asset::load::LoadState;
+use truvis_asset::material::{CoverageMode, MaterialClass, MaterialData};
 use truvis_asset::prefab::{MeshBinding, PrefabSelection};
-use truvis_render_runtime::asset_imports::AssetImports;
-use truvis_render_runtime::asset_system::AssetSystem;
+use truvis_render_runtime::assets::{AssetImports, AssetSystem};
 use truvis_world::GameWorld;
 
 /// App 启动时选择的固定场景预设。

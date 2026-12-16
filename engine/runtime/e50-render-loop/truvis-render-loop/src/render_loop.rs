@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
-use truvis_render_runtime::render_runtime::RenderRuntime;
+use truvis_render_runtime::RenderRuntime;
 
 use crate::input_event::InputEvent;
 use crate::render_thread_control::{RenderThreadControl, RenderThreadInit};

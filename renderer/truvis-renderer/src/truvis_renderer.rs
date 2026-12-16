@@ -5,13 +5,13 @@ use truvis_render_graph::render_graph::{RenderGraphBuilder, RgSemaphoreInfo};
 use truvis_render_loop::input_event::InputEvent;
 use truvis_render_loop::renderer::{Renderer, RendererInitCtx, RendererResizeCtx, RendererShutdownCtx};
 use truvis_render_runtime::ray_cast::{RayCastRay, RayCastResult};
-use truvis_render_runtime::render_runtime::{
+use truvis_render_runtime::{
     RenderFrameInput, RenderRuntimeRayCastCtx, RenderRuntimeRenderCtx, RenderRuntimeResizeCtx, RenderRuntimeUpdateCtx,
 };
 use truvis_render_runtime::selection::WorldSubmeshSelection;
 use truvis_renderer_shader_binding::gpu::renderer::render_passes::realtime_rt::DLSS_MOTION_VECTOR_INVALID_VALUE;
 use truvis_utils::ConfigUtils;
-use truvis_world::{GameWorld, LightTarget, SceneEditError, guid_new_type::NodeHandle};
+use truvis_world::{GameWorld, LightTarget, SceneEditError, NodeHandle};
 
 use renderer_dlss::{Dlss, DlssOptions, DlssSrMode};
 use renderer_imgui::{FrameStatsOverlayData, ImGuiSubsystem};
@@ -19,20 +19,20 @@ use renderer_kit::camera_controller::CameraController;
 use renderer_kit::debug_image::DebugImageSelection;
 use renderer_kit::input_state::InputManager;
 use renderer_kit::subsystem::{SubsystemLifecycle, SubsystemRenderCtx};
-use renderer_rendering::{
+use renderer_subsystems::{
     OfflineRenderSubsystem, PathTracingCommonSettings, RealtimeRenderSubsystem, RenderMode, SdrPostProcess,
 };
 
-use crate::overlay_ui::{
+use crate::overlay::{
     DebugImageSelectionData, RaycastOverlayData, RenderControlsData, TruvisOverlayFrame, TruvisOverlayOptions,
     TruvisOverlayUi,
 };
+use crate::overlay::viewport::ViewportOverlaySubsystem;
 use crate::renderer_client::RendererClient;
 use crate::selection_outline::SelectionOutlineSubsystem;
 use crate::transform_gizmo::TransformGizmo;
 use crate::view_accum::ViewAccumState;
-use crate::viewport_overlay::ViewportOverlaySubsystem;
-use crate::{SceneSelection, SelectionChange, light_overlay::LightOverlay};
+use crate::{SceneSelection, SelectionChange, overlay::light::LightOverlay};
 
 pub struct TruvisRenderer {
     imgui: ImGuiSubsystem,
@@ -68,8 +68,8 @@ pub struct TruvisRenderer {
 
 /// 当前 render 调用的主视图候选；对应 batch 提交返回前不改变子系统历史。
 enum MainViewCommit {
-    Realtime(renderer_rendering::realtime::RealtimeFrameCommit),
-    Offline(renderer_rendering::offline::OfflineFrameCommit),
+    Realtime(renderer_subsystems::realtime::RealtimeFrameCommit),
+    Offline(renderer_subsystems::offline::OfflineFrameCommit),
 }
 
 /// 拖动期间锁定 CPU 对象；gizmo 自身不认识 scene handle。

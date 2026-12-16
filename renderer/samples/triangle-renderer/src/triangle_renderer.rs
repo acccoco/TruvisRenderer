@@ -6,7 +6,7 @@ use truvis_render_foundation::frame_label::FrameLabel;
 use truvis_render_graph::render_graph::{RenderGraphBuilder, RgSemaphoreInfo};
 use truvis_render_loop::input_event::{ElementState, InputEvent};
 use truvis_render_loop::renderer::{Renderer, RendererInitCtx, RendererResizeCtx, RendererShutdownCtx};
-use truvis_render_runtime::render_runtime::{RenderRuntimeRenderCtx, RenderRuntimeResizeCtx, RenderRuntimeUpdateCtx};
+use truvis_render_runtime::{RenderRuntimeRenderCtx, RenderRuntimeResizeCtx, RenderRuntimeUpdateCtx};
 
 use renderer_imgui::{DebugInfoOverlay, ImGuiSubsystem};
 use renderer_kit::camera_controller::CameraController;
@@ -119,9 +119,9 @@ impl Renderer for TriangleRenderer {
         false
     }
 
-    fn render_frame_input(&mut self, _frame_state: &truvis_render_runtime::state::frame_state::FrameRenderState) -> truvis_render_runtime::render_runtime::RenderFrameInput {
+    fn render_frame_input(&mut self, _frame_state: &truvis_render_runtime::state::frame_state::FrameRenderState) -> truvis_render_runtime::RenderFrameInput {
         let view = self.camera_controller.camera().render_view();
-        truvis_render_runtime::render_runtime::RenderFrameInput {
+        truvis_render_runtime::RenderFrameInput {
             render_view: view,
             previous_view: view,
             temporal_jitter_px: [0.0, 0.0],

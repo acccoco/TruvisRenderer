@@ -7,7 +7,7 @@ target
 .temp
 
 # resource
-assets
+/assets/
 
 # operating system
 .DS_Store

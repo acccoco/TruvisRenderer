@@ -57,7 +57,7 @@ pub(super) fn draw_raster_cache(
         cmd.cmd_bind_index_buffer_raw(
             draw.index_buffer,
             0,
-            crate::asset_system::mesh_geometry::GpuGeometry::index_type(),
+            crate::assets::mesh_geometry::GpuGeometry::index_type(),
         );
         cmd.cmd_bind_vertex_buffers(0, &draw.vertex_buffers, &draw.vertex_offsets);
 
@@ -83,7 +83,7 @@ pub(super) fn draw_raster_cache_selected(
         cmd.cmd_bind_index_buffer_raw(
             draw.index_buffer,
             0,
-            crate::asset_system::mesh_geometry::GpuGeometry::index_type(),
+            crate::assets::mesh_geometry::GpuGeometry::index_type(),
         );
         cmd.cmd_bind_vertex_buffers(0, &draw.vertex_buffers, &draw.vertex_offsets);
 

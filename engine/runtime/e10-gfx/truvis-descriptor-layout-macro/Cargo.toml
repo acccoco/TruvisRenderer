@@ -14,4 +14,3 @@ truvis-descriptor-layout-trait = { workspace = true }
 # other
 syn = { workspace = true }
 quote = { workspace = true }
-ash = { workspace = true }

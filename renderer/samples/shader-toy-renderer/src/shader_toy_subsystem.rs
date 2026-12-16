@@ -2,7 +2,7 @@ use ash::vk;
 
 use renderer_kit::subsystem::{SubsystemLifecycle, SubsystemRenderCtx};
 use truvis_render_graph::render_graph::{RenderGraphBuilder, RgImageHandle, RgImageState};
-use truvis_render_runtime::render_runtime::{RenderRuntimeInitCtx, RenderRuntimeResizeCtx, RenderRuntimeShutdownCtx};
+use truvis_render_runtime::{RenderRuntimeInitCtx, RenderRuntimeResizeCtx, RenderRuntimeShutdownCtx};
 
 use crate::shader_toy_pass::ShaderToyPass;
 

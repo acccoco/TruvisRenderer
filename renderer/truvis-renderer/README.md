@@ -10,7 +10,8 @@ realtime/offline 渲染子系统。它依赖 engine 与公共 Renderer capabilit
 - [`renderer-dlss::Dlss`](../renderer-dlss/README.md)：持有 DLSS 配置、时域状态与专用资源。Renderer 读取启动选项、转发阶段调用并编排图与提交。
 - `ViewAccumState`：仅供 UI 的相机签名稳定 update 计数；跳过主视图提交也可递增，不代表 Offline 样本或 DLSS 历史有效。UI 在本次推进/reset 之前读取前次结果。
 - `RendererClient`：App 提供的窄生命周期接口；Renderer 只在 init/update/after_prepare/shutdown 阶段调用它。
-- `TruvisOverlayUi`：组合 `renderer-imgui` 的诊断控件与 `renderer-render-ui` 的设置 section，提供 Render、Sky、Post、Picking、Debug 五个固定 tab 和常驻 FPS HUD。
+- `RenderControlsOverlay` 编辑渲染模式、采样、天空、色调映射与调试通道。Offline 模式禁用 DLSS、ReSTIR 和 SHARC。配置归一化由 Renderer 在 update 执行，与控件是否可见无关。
+- `TruvisOverlayUi`：组合 `renderer-imgui` 的诊断控件与 [overlay/controls.rs](src/overlay/controls.rs) 的设置控件，提供 Render、Sky、Post、Picking、Debug 五个固定 tab 和常驻 FPS HUD。
 - `ViewportOverlaySubsystem`：统一持有灯光、transform gizmo 和坐标 gizmo 的唯一 pipeline、每 FIF vertex buffer 与最终顶点数组；`SelectionOutlineSubsystem` 独立持有网格描边资源。
 - `LightOverlay`：CPU 图标投影、稳定排序、矩形命中及选中灯光辅助线段快照。
 - `TransformGizmo`：CPU 轴投影、命中与平移计算，不认识 scene handle。`AxisDragState` 保存活动轴，Renderer 独立绑定拖动对象。
@@ -53,8 +54,8 @@ feature 释放失败只保存归属，原始错误向上传播，后续调用不
 shutdown 失败通过 hook 的阶段错误退出，后续 Renderer target 不继续销毁；完整异常退场仍有跨层边界。
 
 `TruvisRenderer::render` 根据当前 `RenderMode` 选择 realtime 或 offline 渲染子系统，并显式组织主图 resolve、
-selection outline、viewport overlay 与 ImGui 的顺序。具体 pass 位于 `renderer-render-passes`，渲染 owner 位于
-`renderer-rendering`，ImGui 与设置控件分别位于 `renderer-imgui` 和 `renderer-render-ui`；`renderer-kit` 提供基础契约与共享图像分配。
+selection outline、viewport overlay 与 ImGui 的顺序。具体 pass 位于 `renderer-passes`，渲染 owner 位于
+`renderer-subsystems`，ImGui 后端位于 `renderer-imgui`，设置控件归本 crate 的 `overlay` 模块。`renderer-kit` 提供基础契约与共享图像分配。
 
 ## 灯光辅助显示
 

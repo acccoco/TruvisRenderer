@@ -7,7 +7,7 @@ use truvis_gfx::{
 };
 use truvis_render_foundation::frame_label::FrameLabel;
 use truvis_render_runtime::{
-    render_runtime_ctx::{RenderRuntimeInitCtx, RenderRuntimeResizeCtx, RenderRuntimeShutdownCtx},
+    RenderRuntimeInitCtx, RenderRuntimeResizeCtx, RenderRuntimeShutdownCtx,
     resources::gfx_resource_registry::GfxResourceRegistry,
     state::frame_state::FrameRenderState,
 };

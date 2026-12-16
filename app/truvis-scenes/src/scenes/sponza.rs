@@ -1,12 +1,11 @@
 use renderer_kit::camera::Camera;
-use truvis_asset::handle::{CoverageMode, MaterialClass, MeshAssetHandle, PrefabAssetHandle};
-use truvis_asset::material::MaterialData;
+use truvis_asset::handle::{MeshAssetHandle, PrefabAssetHandle};
+use truvis_asset::material::{CoverageMode, MaterialClass, MaterialData};
+use truvis_asset::procedural_mesh::ProceduralMeshKind;
 use truvis_path::TruvisPath;
-use truvis_render_runtime::asset_imports::AssetImports;
-use truvis_render_runtime::asset_system::AssetSystem;
+use truvis_render_runtime::assets::{AssetImports, AssetSystem};
 use truvis_shader_binding::gpu;
 use truvis_world::GameWorld;
-use truvis_world::procedural_mesh::ProceduralMeshKind;
 
 use super::MaterialSamples;
 

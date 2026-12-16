@@ -1,8 +1,7 @@
 //! App 在 RenderThread 上提供的产品业务 Client 边界。
 
 use renderer_kit::camera::Camera;
-use truvis_render_runtime::asset_imports::AssetImports;
-use truvis_render_runtime::asset_system::AssetSystem;
+use truvis_render_runtime::assets::{AssetImports, AssetSystem};
 use truvis_world::GameWorld;
 
 use crate::{SceneSelection, SelectionChange};

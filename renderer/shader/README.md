@@ -1,7 +1,7 @@
 # Renderer Shader
 
 `renderer/shader/` 是所有 Renderer 侧 shader 源码和 Renderer Rust binding 的唯一物理根目录。Rust crate 仍按
-`renderer-render-passes`、`renderer-imgui`、`renderer-rendering` 和 sample 分工，但 shader package 按相同依赖、include roots、增量失效
+`renderer-passes`、`renderer-imgui`、`renderer-subsystems` 和 sample 分工，但 shader package 按相同依赖、include roots、增量失效
 范围和发布边界组织，不跟随 Rust crate 目录拆散。
 
 ## 目录职责

@@ -14,9 +14,9 @@ use truvis_gfx::resources::special_buffers::structured_buffer::GfxStructuredBuff
 use truvis_render_foundation::render_scene_view::RenderSceneView;
 use truvis_shader_binding::gpu;
 use truvis_asset::handle::{MaterialAssetHandle, MeshAssetHandle};
-use truvis_world::guid_new_type::NodeHandle;
+use truvis_world::NodeHandle;
 
-use crate::render_world::render_instance_table::RenderInstanceTable;
+use crate::render_world::RenderInstanceTable;
 use crate::state::frame_timing::FrameTiming;
 
 mod pass;

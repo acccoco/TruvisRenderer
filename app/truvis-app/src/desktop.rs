@@ -15,7 +15,7 @@ use tauri::{Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::oneshot;
 
-use truvis_editor_bridge::EditorBridgeConfig;
+use truvis_editor_bridge::EndpointConfig;
 use truvis_editor_bridge::protocol::{EditorRequest, EditorResponse};
 use truvis_logs::LogFilePath;
 use truvis_path::TruvisPath;
@@ -291,7 +291,7 @@ impl TruvisDesktop {
 
         init_env_with_log_file(LogFilePath::current_exe(TruvisPath::temp_dir()));
 
-        let wiring = TruvisAppWiring::new(EditorBridgeConfig::default());
+        let wiring = TruvisAppWiring::new(EndpointConfig::default());
         let frontend_editor = wiring.frontend_editor;
         let frontend_automation = wiring.frontend_automation;
         let client_ports = wiring.client_ports;

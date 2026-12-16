@@ -8,12 +8,11 @@ use std::path::PathBuf;
 
 use tokio::sync::{mpsc, oneshot};
 
-use truvis_asset::handle::TextureColorSpace;
-use truvis_render_runtime::asset_imports::AssetImports;
-use truvis_render_runtime::asset_system::AssetSystem;
+use truvis_asset::texture::TextureColorSpace;
+use truvis_render_runtime::assets::{AssetImports, AssetSystem};
 use truvis_world::GameWorld;
 
-use super::editor_controller::WorldSceneAdapter;
+use super::scene_adapter::WorldSceneAdapter;
 
 /// 私有桌面命令队列容量。
 ///
@@ -109,7 +108,7 @@ impl DesktopCommandController {
         match command {
             DesktopCommand::RequestSkyTexture { path, reply } => {
                 let previous_scene_version = WorldSceneAdapter::scene_version(world, assets);
-                let request_result = imports.import_texture(assets, path, TextureColorSpace::Linear)
+                let request_result = imports.load_texture(assets, path, TextureColorSpace::Linear)
                     .map(|handle| {
                         world.update_sky_texture(Some(handle));
                         DesktopSkyAccepted

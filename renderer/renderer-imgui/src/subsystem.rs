@@ -17,8 +17,8 @@ use truvis_render_graph::render_graph::{
     RenderGraphBuilder, RgImageHandle, RgImageState, RgPass, RgPassBuilder, RgPassContext,
 };
 use truvis_render_loop::input_event::{ElementState, InputEvent, MouseButton};
-use truvis_render_runtime::render_runtime::{RenderRuntimeInitCtx, RenderRuntimeResizeCtx, RenderRuntimeShutdownCtx};
-use truvis_render_runtime::render_runtime_ctx::RenderPassRecordCtx;
+use truvis_render_runtime::{RenderRuntimeInitCtx, RenderRuntimeResizeCtx, RenderRuntimeShutdownCtx};
+use truvis_render_runtime::RenderPassRecordCtx;
 use truvis_render_runtime::resources::gfx_resource_registry::GfxResourceRegistry;
 
 use renderer_kit::subsystem::{SubsystemLifecycle, SubsystemRenderCtx};

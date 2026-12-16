@@ -2,8 +2,7 @@ use renderer_kit::camera::Camera;
 use truvis_renderer::RendererClient;
 use truvis_renderer::{SceneSelection, SelectionChange};
 use truvis_scenes::{InitialScene, SceneInitializer};
-use truvis_render_runtime::asset_imports::AssetImports;
-use truvis_render_runtime::asset_system::AssetSystem;
+use truvis_render_runtime::assets::{AssetImports, AssetSystem};
 use truvis_world::GameWorld;
 
 /// standalone App 的 RenderThread Client；只拥有场景初始化状态，不创建 Editor 通信设施。

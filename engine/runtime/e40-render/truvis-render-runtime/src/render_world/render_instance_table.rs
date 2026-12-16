@@ -9,11 +9,11 @@ use truvis_asset::handle::{MaterialAssetHandle, MeshAssetHandle};
 use truvis_render_foundation::frame_label::FrameLabel;
 use truvis_shader_binding::gpu;
 use truvis_world::GameWorld;
-use truvis_world::guid_new_type::NodeHandle;
+use truvis_world::NodeHandle;
 
-use crate::asset_system::mesh_geometry::MeshRenderData;
+use crate::assets::mesh_geometry::MeshRenderData;
 use crate::render_world::render_data::{GpuInstanceSlot, InstanceRenderData, RenderData};
-use crate::asset_system::AssetSystem;
+use crate::assets::AssetSystem;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InstanceState {

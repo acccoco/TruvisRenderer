@@ -4,8 +4,7 @@ use glam::Mat4;
 
 use truvis_asset::prefab::{MeshBinding, PrefabData, PrefabSelection};
 
-use crate::guid_new_type::NodeHandle;
-use crate::{GameWorld, SceneEditError, SceneHandleKind};
+use crate::{GameWorld, NodeHandle, SceneEditError, SceneHandleKind};
 
 /// World 对外只提供共享借用。世界矩阵是立即更新的只读缓存，允许累计 shear。
 pub struct WorldNode {

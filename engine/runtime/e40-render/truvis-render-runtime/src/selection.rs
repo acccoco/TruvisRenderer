@@ -7,7 +7,7 @@
 use truvis_asset::handle::MeshAssetHandle;
 use truvis_gfx::commands::command_buffer::GfxCommandBuffer;
 use truvis_render_foundation::frame_label::FrameLabel;
-use truvis_world::guid_new_type::NodeHandle;
+use truvis_world::NodeHandle;
 
 /// CPU `GameWorld` 语义下的单个 submesh 选择。
 ///

@@ -5,10 +5,7 @@ edition = "2024"
 description = "Renderer contracts and unified render loop"
 
 [dependencies]
-truvis-gfx = { workspace = true }
 truvis-render-runtime = { workspace = true }
-truvis-render-foundation = { workspace = true }
-truvis-world = { workspace = true }
 truvis-logs = { workspace = true }
 
 ash-window = { workspace = true }

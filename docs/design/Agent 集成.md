@@ -10,15 +10,16 @@ stateless Streamable HTTP service 挂载单一 `/mcp` endpoint。HTTP handler �
 `GameWorld`、RenderWorld、Renderer 或 Vulkan 引用。
 
 依赖方向保持 `app -> renderer -> engine`。Automation bridge 位于
-`renderer/editor/truvis-editor-bridge`，与 Web Editor 共用有界 channel 实现，但 `AutomationRequest` /
+`app/editor/truvis-editor-bridge`，与 Web Editor 共用有界 channel 实现，但 `AutomationRequest` /
 `AutomationResponse` 与 `EditorRequest` / `EditorResponse` 显式分离。两条 request queue 独立，agent 洪峰
 不会挤压 Web Editor。
 
 ## 所有权与时序
 
 - HTTP thread 拥有 MCP service、固定 loopback listener 和 cancellation token。
-- RenderThread 拥有 `TruvisAppClient`、`WorldAutomationController` 和 `GameWorld`。
-- `GameWorld` 是 CPU scene 唯一业务 authority；`RenderWorld` 仍由 renderer prepare 从 CPU world 派生。
+- RenderThread 拥有 `TruvisAppClient`、`AutomationController` 和 `GameWorld`。
+- `GameWorld` 持有节点、灯光和环境，`AssetSystem` 持有共享资产。Runtime 在 prepare 阶段派生 `RenderWorld`。
+- `AutomationController` 和 `EditorController` 直接复用 `WorldSceneAdapter` 的查询与材质写入结果，各自构造响应。
 - Automation controller 每帧同时限制请求数和 wall-clock 时间，不等待 HTTP、WebView 或外部 agent。
 - 请求入队成功只表示 channel 接受；oneshot response 表示 RenderThread 已完成该次 CPU query/mutation。
 - `scene_version` 是 CPU scene 语义版本；asset ready、GPU visible 和最终像素完成需要后续阶段的独立状态。

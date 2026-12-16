@@ -46,7 +46,7 @@ struct SdrToneMapper {
     }
 
     /// KhronosGroup/ToneMapping b5a2eed5ddf6c2227090449399de9c7affb9e4c9 / PBR_Neutral/pbrNeutral.glsl。
-    /// Copyright (c) 2024 The Khronos Group, Inc. Apache-2.0；许可见 renderer-rendering/resources/LICENSE-APACHE。
+    /// Copyright (c) 2024 The Khronos Group, Inc. Apache-2.0；许可见 renderer-subsystems/resources/LICENSE-APACHE。
     /// 从 GLSL 改写为 Slang 关联方法；保留官方常量与公式，输入/输出均为 linear Rec.709。
     static float3 pbr_neutral(float3 color) {
         const float start_compression = 0.8f - 0.04f;

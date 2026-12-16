@@ -1,0 +1,22 @@
+[package]
+name = "renderer-passes"
+version = "0.1.0"
+edition = "2024"
+description = "App-layer shared render pass implementations (RT, post-process, etc.)"
+
+[dependencies]
+truvis-gfx = { workspace = true }
+truvis-render-foundation = { workspace = true }
+truvis-render-graph = { workspace = true }
+truvis-render-runtime = { workspace = true }
+truvis-renderer-shader-binding = { workspace = true }
+truvis-shader-manifest = { workspace = true }
+truvis-descriptor-layout-macro = { workspace = true }
+truvis-descriptor-layout-trait = { workspace = true }
+
+ash = { workspace = true }
+glam = { workspace = true }
+log = { workspace = true }
+itertools = { workspace = true }
+enum-map = { workspace = true }
+bytemuck = { workspace = true }

@@ -29,7 +29,7 @@ flowchart TD
 
 - **Import** 由 worker 读取文件和必要的 buffer，校验有序单父森林与最终几何。`ImportedModel` 保留局部矩阵、空节点和全部 scene。无 scene 时用所有无父节点组成默认根集合。FBX 沿用 Assimp 的扁平输出，每个实例成为一个根，原世界矩阵作为 local。
 - 一个 glTF mesh 生成一份 `MeshData`。每个 primitive 按原序占一个 Submesh 和一个材质槽。只有缺少材质的 primitive 才需要模型内共用的默认材质。
-- **Load** 由 `AssetImports` 在 update 消费一次 `LoadResult`。登记前检查引用、槽数、参数、路径和最终材质总数。按模型局部索引登记一次 Mesh 和 Material，把节点的局部绑定解析为共享资产句柄。放弃临时索引表后，只有 `PrefabRecord.load` 持有 `LoadState<PrefabData>`。
+- **Load** 由 `AssetImports` 为模型和纹理各维护一张 `SlotMap`。派发时插入目标资产句柄，以生成的任务键关联后台请求。update 收到 `LoadResult` 后移除对应项并写回结果，成功和失败都只交付一次。登记前检查引用、槽数、参数、路径和最终材质总数。按模型局部索引登记一次 Mesh 和 Material，把节点的局部绑定解析为共享资产句柄。放弃临时索引表后，只有 `PrefabRecord.load` 持有 `LoadState<PrefabData>`。
 - 模型按规范路径查重。纹理按外部路径或内嵌图片来源与颜色空间查重。模型中的全部材质引用都会发起或复用解码。重复请求返回原句柄或已有错误，共享材质的运行时编辑得以保留。
 - `Ready` 表示可以读取节点和放入 World。纹理解码与 GPU 发布独立完成。必要数据错误阻止整包登记，可选贴图失败保留空绑定。失败记录不自动重试。
 
@@ -113,13 +113,13 @@ scene revision。后续准备中断时新 pair 仍有 owner，成功确认只清
 
 ## 实现入口
 
-- [Prefab 数据结构](../../engine/runtime/e30-world/truvis-asset/src/prefab.rs)
-- [AssetImports](../../engine/runtime/e40-render/truvis-render-runtime/src/asset_imports.rs)
+- [Prefab 数据结构](../../engine/runtime/e20-asset/truvis-asset/src/prefab.rs)
+- [AssetImports](../../engine/runtime/e40-render/truvis-render-runtime/src/assets/imports.rs)
 - [节点放入与编辑](../../engine/runtime/e30-world/truvis-world/src/game_world/nodes.rs)
-- [GameWorld](../../engine/runtime/e30-world/truvis-world/src/game_world.rs)
-- [AssetSystem](../../engine/runtime/e40-render/truvis-render-runtime/src/asset_system.rs)
-- [MaterialTable](../../engine/runtime/e40-render/truvis-render-runtime/src/asset_system/material_table.rs)
-- [RenderWorld](../../engine/runtime/e40-render/truvis-render-runtime/src/render_world/render_world.rs)
+- [GameWorld](../../engine/runtime/e30-world/truvis-world/src/game_world/mod.rs)
+- [AssetSystem](../../engine/runtime/e40-render/truvis-render-runtime/src/assets/mod.rs)
+- [MaterialTable](../../engine/runtime/e40-render/truvis-render-runtime/src/assets/material_table.rs)
+- [RenderWorld](../../engine/runtime/e40-render/truvis-render-runtime/src/render_world/mod.rs)
 - [RenderInstanceTable](../../engine/runtime/e40-render/truvis-render-runtime/src/render_world/render_instance_table.rs)
 
 `RenderSceneView` 只暴露当前 FIF 可安全使用的 scene root、TLAS 和 draw 数据。源资产、实例编辑和

@@ -2,7 +2,8 @@ use std::collections::VecDeque;
 
 use slotmap::Key;
 
-use truvis_asset::handle::{TextureAssetHandle, TextureData};
+use truvis_asset::handle::TextureAssetHandle;
+use truvis_asset::texture::TextureData;
 use truvis_gfx::{
     gfx::{GfxDeviceCtx, GfxImmediateCtx, GfxQueueCtx, GfxResourceCtx},
     resources::{image::GfxImage, lifecycle::DestroyReason, special_buffers::structured_buffer::GfxStructuredBuffer},
@@ -16,8 +17,8 @@ use truvis_world::SceneSkyState;
 
 use crate::{
     bindings::{bindless_manager::BindlessSrvHandle, shader_binding_system::ShaderBindingSystem},
-    asset_system::{AssetSystem, gpu_texture_store::GpuTextureStore},
-    resources::gpu_asset_upload_queue::{CompletedSkyDistributionUpload, GpuAssetUploadQueue},
+    assets::{AssetSystem, GpuTextureStore},
+    resources::transfer_upload_queue::{CompletedSkyDistributionUpload, TransferUploadQueue},
     render_world::{
         environment_binding::EnvironmentSkyBinding,
         sky_distribution_builder::{SkyDistributionBuildRequest, SkyDistributionBuildResult, SkyDistributionBuilder},
@@ -287,7 +288,7 @@ impl GpuSkyStore
         resource_ctx: GfxResourceCtx<'_>,
         device_ctx: GfxDeviceCtx<'_>,
         queue_ctx: GfxQueueCtx<'_>,
-        upload_queue: &mut GpuAssetUploadQueue,
+        upload_queue: &mut TransferUploadQueue,
     )
     {
         for result in self.distribution_builder.poll() {

@@ -203,7 +203,7 @@ SDR 建图只生成初始化、模式与首次测光标记的提交候选；Rend
 
 白平衡与分区参考 Unity Graphics `03ca85dffdde4b7bc1d6870074e6f5ff9f0352a3`，
 采用相同版本的 ColorUtils/Color.hlsl 参数与矩阵；对比度采用项目自定义亮度公式，
-不复现 Unity 的 LogC/ACEScc 调色空间。来源入口见 renderer-rendering README。
+不复现 Unity 的 LogC/ACEScc 调色空间。来源入口见 renderer-subsystems README。
 
 Tone Mapping 提供固定的 ACES fitted、AgX、Khronos PBR Neutral 与 None，不开放通用强度或曲线形状。
 None 仍执行曝光、调色和 SDR 范围输出。数据可视化通道整体绕过该显示流程；radiance 通道共享调色，
