@@ -29,7 +29,7 @@ app ──> renderer ──> engine
 7. [`场景以及 World 划分.md`](design/场景以及%20World%20划分.md)：模型导入、Prefab 放入、节点编辑、按绑定上传和 GPU 场景对账。
 8. [`RenderGraph 与帧内数据流.md`](design/RenderGraph%20与帧内数据流.md)：RenderGraph 资源访问、pass 顺序与提交。
 9. [`render-configuration-and-temporal-state.md`](design/render-configuration-and-temporal-state.md)：配置、派生 frame state 与 temporal history。
-10. [`realtime-raytracing-sampling.md`](design/realtime-raytracing-sampling.md)：Realtime RT、NEE、PDF/MIS 和 ReSTIR DI。
+10. [`realtime-raytracing-sampling.md`](design/realtime-raytracing-sampling.md)：Realtime RT、普通 NEE 和 PDF/MIS。
 11. [`radiance-cache-and-debug.md`](design/radiance-cache-and-debug.md)：SHARC cache 与 debug 观测边界。
 12. [`Editor 规范.md`](design/Editor%20规范.md)：Editor 状态权威、typed ports、背压和恢复。
 

@@ -88,7 +88,7 @@ clip→previous clip 与反向关系分别用当前/上一视图的 projection�
 
 Runtime 在尺寸、实例集合、材质外观和 lighting 语义变化时发出通用 history invalidation。
 普通 transform 不触发该通知，但继续更新 TLAS、appearance 与 Offline 签名。
-`TruvisRenderer` 分别通知 DLSS、ViewAccum 和 ReSTIR；各消费者保留自己的有效性策略。
+`TruvisRenderer` 分别通知 DLSS 和 ViewAccum；各消费者保留自己的有效性策略。
 
 Runtime 的提示是帧内通知，不是可跨跳帧消费的持久 reset：begin_frame 会清除它。
 外层 swapchain resize 早于 begin_frame，当前 Renderer 必须在 on_resize 直接处理
@@ -102,16 +102,6 @@ DLSS 的唯一 pending reset 属于 `DlssSrState`。after_prepare 只合并 rese
 失败 render 不进入任何提交确认，不在录制中切换 fallback，也不承诺下一帧自动恢复。
 Streamline 成功后报告的显存预算警告仍属于 Succeeded，由 C++ evaluate 封装按 SDK 契约转换；
 警告保留日志，不因此 reset。其它失败由 adapter 直接中止录制，具体 SDK 边界见 binding 模块 README。
-
-ReSTIR 不再依赖 DLSS reset。CPU 独立检查模式、sky sampling mode、analytic NEE 开关、
-连续帧、appearance/sky 版本及自己的显式 reset；采样配置随 graph 捕获，只在该帧提交返回后确认。
-配置变化也必须拒绝没有 winner key 的零估计池；SDR 后处理不进入该签名。shader 在接受池之前
-校验资源版本与有效 winner 的 class mask，并保留表面与遮挡检查。普通 transform 仍使其场景
-版本失效，Offline 累计也仍重启。
-
-ReSTIR 的提交候选同时捕获本帧实际 sampling jitter，随 reservoir 提交确认后才推进。
-history 有效时，以当前 jitter 减上次提交 jitter 修正数组索引；失效时差值归零。
-该值通过 Realtime RT push constant 传递，不从 frame_id 推算，也不修改共享 MV 或 DLSS 序列。
 
 ## Motion vector 输入
 
@@ -141,16 +131,16 @@ world-space normal、depth、相机矩阵与距离对应同一个 primary surfac
 通过 `kBufferTypeSpecularHitDistance` 提交，配套 RR options 的 view 矩阵和 common constants 的
 projection；保留现有 row-major 转换。SDK 规定天空 sentinel；miss/异常回退与粗糙反射方向是项目策略。
 
-Realtime ReSTIR reservoir、SHARC cache、offline accumulation 属于对应 Renderer subsystem 的 temporal resources，不进入 `DlssOptions` 或 `DlssSrState`。
+Realtime SHARC cache 和 offline accumulation 属于对应 Renderer subsystem 的 temporal resources，不进入 `DlssOptions` 或 `DlssSrState`。
 
-Realtime 的最近已提交模式/场景版本/帧号和 Offline 已提交样本数在 graph 构造时只生成
+Realtime 的 SHARC 历史签名和 Offline 已提交样本数在 graph 构造时只生成
 各自的候选值，由 Renderer 在对应 compute/present batch 的 submit 正常返回后消费。
 建图或录制失败丢弃候选；无 TLAS 清屏的计数清零/连续性断开也在此确认。CPU 签名变化
 仍可提前使历史失效。这不表示 GPU 已执行完成，也不为未知 submit 结果提供重试或回滚。
 
 ## Renderer 配置
 
-`PathTracingCommonSettings` 保存 realtime/offline 共享的 sky sampling、NEE 和 post process 参数；Realtime 和 Offline 各自保存 debug channel、ReSTIR/SHARC mode 或 ray dispatch count。
+`PathTracingCommonSettings` 保存 realtime/offline 共享的 sky sampling、NEE 和 post process 参数；Realtime 和 Offline 各自保存 debug channel，Realtime 另存 SHARC mode，Offline 另存 ray dispatch count。
 
 同一语义只保留一个 owner：共享参数不在 realtime/offline 两个 subsystem 内各存一份，避免 UI 切换造成状态分叉。
 
@@ -268,12 +258,13 @@ UI / startup option
 
 ## 非目标
 
-本文不承诺所有 Renderer 都支持 DLSS、ReSTIR 或 SHARC，也不把启动环境变量视为稳定的公共配置 API。
+本文不承诺所有 Renderer 都支持 DLSS 或 SHARC，也不把启动环境变量视为稳定的公共配置 API。
 
 ## 环境倍率与光照历史
 
 环境启用和 brightness 由 World 的 SceneSkyState 唯一持有；ImGui 与 Web 均通过 World API 编辑。
 RenderSceneView 暴露当前 FIF 的有效倍率，实时/离线填写已有 sky_brightness shader 参数。
-离线签名保存 Sky 语义 revision 和 distribution 发布版本；ReSTIR CPU 比较 Sky revision，shader 继续检查发布版本。
-Runtime 在 prepare 发现灯光语义或环境变化后发出通用 history invalidation；Renderer 在 render 前分别
-失效 DLSS、ViewAccum 和 ReSTIR，不能把每 FIF 灯光副本补传视为新的 CPU 编辑，也不能将 ViewAccum reset 等同于 DLSS reset。
+离线签名保存 Sky 语义 revision 和 distribution 发布版本。
+Runtime 在 prepare 发现灯光语义或环境变化后发出通用 history invalidation；Renderer 分别处理 DLSS
+与 ViewAccum 的 reset，SHARC 则通过自己的已提交配置签名重置，离线累计按 accum signature 重启。
+不能把每 FIF 灯光副本补传视为新的 CPU 编辑，也不能将 ViewAccum reset 等同于 DLSS reset。

@@ -12,7 +12,6 @@
 #include "lib/renderer/realtime_rt/raygen_material.slangi"
 #include "lib/renderer/realtime_rt/raygen_path_state.slangi"
 #include "lib/renderer/realtime_rt/raygen_view.slangi"
-#include "lib/renderer/realtime_rt/restir_di.slangi"
 #include "lib/renderer/realtime_rt/sharc_integration.slangi"
 
 // 开启后，虽然 active threads 的 coherence 指标从 50% 上升到了 70%
@@ -39,14 +38,6 @@ void main_ray_gen()
     if (push_const.sharc_phase == renderer::render_passes::realtime_rt::SHARC_PHASE_RESOLVE)
     {
         RtSharc::run_resolve(thread_id);
-        return;
-    }
-
-    if (push_const.restir_di_phase != renderer::render_passes::realtime_rt::RESTIR_DI_PHASE_PATH)
-    {
-        // temporal/spatial/final phase 是 image-space pass，不应再次发 camera ray 或推进 path state。
-        // path phase 已经写入 HDR/GBuffer/motion/surface key，后续 phase 只消费这些结果。
-        RtRestirDI::run_non_path_phase(thread_id);
         return;
     }
 
@@ -101,23 +92,10 @@ void main_ray_gen()
                 if (payload.hit)
                 {
                     RtRaygenView::write_primary_hit_outputs(thread_id, surface, ray.Direction, specular_hit_distance);
-                    if (RtRestirDI::enabled())
-                    {
-                        // surface-only debug 也要写 ReSTIR surface key/empty reservoir，保证后续
-                        // final/debug phase 看到的是本帧有效状态，而不是 storage image 中的旧内容。
-                        RtRestirDI::store_primary_surface_key(thread_id, surface);
-                        RtRestirDI::store_initial(thread_id, RtReservoir::empty());
-                    }
                 }
                 else
                 {
                     RtRaygenView::write_primary_miss_outputs(thread_id, ray.Direction);
-                    if (RtRestirDI::enabled())
-                    {
-                        // miss/debug 像素不属于 primary direct lighting，必须显式写空 key 和空 reservoir。
-                        RtRestirDI::store_surface_key(thread_id, RtPrimarySurfaceKey::empty());
-                        RtRestirDI::store_initial(thread_id, RtReservoir::empty());
-                    }
                 }
                 gbuffer_written = true;
             }
@@ -132,18 +110,11 @@ void main_ray_gen()
             {
                 // sky pixel 也必须写满 GBuffer/DLSS 输入，避免 storage image 中保留上一帧几何数据。
                 RtRaygenView::write_primary_miss_outputs(thread_id, ray.Direction);
-                if (RtRestirDI::enabled())
-                {
-                    // sky miss 没有 primary surface；清空 ReSTIR 输入，防止 temporal/final phase
-                    // 在背景像素上复用上一帧几何 reservoir。
-                    RtRestirDI::store_surface_key(thread_id, RtPrimarySurfaceKey::empty());
-                    RtRestirDI::store_initial(thread_id, RtReservoir::empty());
-                }
                 gbuffer_written = true;
             }
 
             /// 两个表面 cache 通道在 primary miss 时没有观测对象，不能把 sky radiance 冒充缓存。
-            /// 上方仍刷新 GBuffer / DLSS / ReSTIR 输入，只有可视化结果提前结束。
+            /// 上方仍刷新 GBuffer 与 DLSS 输入，只有可视化结果提前结束。
             if (depth == 0 && (push_const.channel == RT_DEBUG_SHARC_HASH_GRID || push_const.channel == RT_DEBUG_SHARC_CACHE))
             {
                 break;
@@ -159,21 +130,12 @@ void main_ray_gen()
         {
             // 首次命中时同步写 GBuffer、DLSS depth/motion 和 RR 材质输入。
             RtRaygenView::write_primary_hit_outputs(thread_id, surface, ray.Direction, specular_hit_distance);
-            if (RtRestirDI::enabled())
-            {
-                RtRestirDI::store_primary_surface_key(thread_id, surface);
-            }
             gbuffer_written = true;
         }
 
-        /// SHARC debug 在 primary hit 提前退出，不生成本帧候选。
-        /// surface 已刷新，initial 也必须清空，不能把本 FIF 槽的旧候选配到当前表面。
+        /// SHARC debug 在 primary hit 提前退出，不再继续普通直接光或后续 bounce。
         if (depth == 0 && (push_const.channel == RT_DEBUG_SHARC_HASH_GRID || push_const.channel == RT_DEBUG_SHARC_CACHE))
         {
-            if (RtRestirDI::enabled())
-            {
-                RtRestirDI::store_initial(thread_id, RtReservoir::empty());
-            }
             path.radiance = push_const.channel == RT_DEBUG_SHARC_HASH_GRID
                 ? RtSharc::debug_hash_grid_color(surface)
                 : RtSharc::debug_cache_radiance(surface);
@@ -188,13 +150,6 @@ void main_ray_gen()
 
         if (surface.material_type == MaterialType::EMISSIVE)
         {
-            if (RtRestirDI::enabled() && depth == 0)
-            {
-                // 直接可见自发光 surface 仍走 hit emission 旧路径，不属于 ReSTIR DI 的 primary direct NEE。
-                // 写空 initial 能让 final phase 保持无贡献，避免 emission 被重复加入。
-                RtRestirDI::store_initial(thread_id, RtReservoir::empty());
-            }
-
             break;
         }
 
@@ -216,39 +171,23 @@ void main_ray_gen()
             }
         }
 
-        if (RtRestirDI::should_skip_primary_nee(depth, surface))
+        const RtDirectLightingSample direct_lighting = RtDirectLighting::sample_unified(
+            payload,
+            surface,
+            -ray.Direction,
+            path.throughput,
+            has_bsdf_continuation
+        );
+        if (direct_lighting.valid)
         {
-            // primary 非 delta 非 emissive surface 的 direct NEE 由 ReSTIR final phase 统一追加。
-            // 这里只生成 initial reservoir，避免同一条 primary direct light 被普通 NEE 和 ReSTIR 双算。
-            RtRestirDI::store_initial(thread_id, RtRestirDI::make_initial_reservoir(payload, surface, -ray.Direction));
-        }
-        else
-        {
-            if (RtRestirDI::enabled() && depth == 0)
+            path.add_radiance(direct_lighting.contribution);
+            if (direct_lighting.light_kind == RtLightCandidate::kind_hdri())
             {
-                // ReSTIR 已开启但当前 primary 不符合替换条件时，也要写空 initial。
-                // temporal/final phase 依赖这个空值判断该像素不参与 ReSTIR。
-                RtRestirDI::store_initial(thread_id, RtReservoir::empty());
+                debug_state.record_nee_hdri(depth, direct_lighting.contribution);
             }
-
-            const RtDirectLightingSample direct_lighting = RtDirectLighting::sample_unified(
-                payload,
-                surface,
-                -ray.Direction,
-                path.throughput,
-                has_bsdf_continuation
-            );
-            if (direct_lighting.valid)
+            else if (RtLightCandidate::is_analytic_kind(direct_lighting.light_kind))
             {
-                path.add_radiance(direct_lighting.contribution);
-                if (direct_lighting.light_kind == RtLightCandidate::kind_hdri())
-                {
-                    debug_state.record_nee_hdri(depth, direct_lighting.contribution);
-                }
-                else if (RtLightCandidate::is_analytic_kind(direct_lighting.light_kind))
-                {
-                    debug_state.record_nee_analytic(depth, direct_lighting.contribution);
-                }
+                debug_state.record_nee_analytic(depth, direct_lighting.contribution);
             }
         }
 

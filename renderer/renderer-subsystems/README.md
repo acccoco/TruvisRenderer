@@ -6,15 +6,15 @@ shader/FFI 契约、反射距离近似与 debug 规则见
 
 `renderer-subsystems` 拥有与界面实现无关的 realtime/offline 渲染子系统、设置和长期 GPU 资源。
 
-[realtime/](src/realtime/) 中，`mod.rs` 管理资源生命周期，`settings.rs` 负责参数，`graph.rs` 组装 compute 和 present 图。`history.rs` 计算历史有效性，只有提交成功才会替换上一帧记录。`resources/` 分别管理工作图像、ReSTIR、SHARC 和 DLSS 输入。
+[realtime/](src/realtime/) 中，`mod.rs` 管理资源生命周期，`settings.rs` 负责参数，`graph.rs` 组装 compute 和 present 图。`history.rs` 计算历史有效性，只有提交成功才会替换上一帧记录。`resources/` 分别管理工作图像、SHARC 和 DLSS 输入。
 
 ## 所有权分组
 
-- `realtime`：`RealtimeRenderSubsystem` / `RealtimeRenderSettings`，以及 GBuffer、ReSTIR reservoir/surface key、SHARC buffer、DLSS 输入、working target 和 main-view target。
+- `realtime`：`RealtimeRenderSubsystem` / `RealtimeRenderSettings`，以及 GBuffer、SHARC buffer、DLSS 输入、working target 和 main-view target。
 - `offline`：`OfflineRenderSubsystem` / `OfflineRenderSettings`，以及独立的 single-frame target、跨帧累计 image、output target、sample count 和累计签名。
 - `post_process`：`TruvisRenderer` 唯一持有的 `SdrPostProcess`，拥有 AgX LUT、直方图、曝光历史与显示 pass；Realtime/Offline 通过 `SdrPostProcessInput` 借出 graph image，不转移 target 所有权。
 - `shared`：`RenderMode`、`PathTracingCommonSettings`、`PathTracingDebugChannel`、`SkySamplingMode`和 `SdrPostProcessSettings`。
-- `PathTracingDebugChannel` / `SkySamplingMode` 同时服务 realtime/offline；ReSTIR DI 和 SHARC 模式只属于 realtime 模块。
+- `PathTracingDebugChannel` / `SkySamplingMode` 同时服务 realtime/offline；SHARC 模式只属于 realtime 模块。
 - Realtime 导入 RT 写入的输入，交给 [`renderer-dlss`](../renderer-dlss/README.md) 在 HDR 与 SDR 之间加入 SR/RR pass。预览从同一 DLSS 帧获取已录制的输出与输入 layout。
 - 环境倍率由 World 持有，Realtime/Offline 从同帧 RenderSceneView 读取；不在 common settings 保存副本。
 - `OfflineRenderSettings::supports_debug_channel` 是离线 debug 候选的唯一判定入口；`normalize` 将非法候选恢复为 Final 并约束 dispatch 数，由 Renderer 固定 update 路径调用，不依赖 UI。
@@ -25,11 +25,10 @@ shader/FFI 契约、反射距离近似与 debug 规则见
 - `settings()` / `settings_mut()`、`compute_cmd()` / `present_cmd()`、`contribute_compute_passes()` / `contribute_present_passes()` 和 `debug_image_options()` 保持 subsystem 自身接口。
 - 窗口尺寸资源只保存 manager-owned handle；resize/shutdown 在 GPU safe point 通过 phase ctx 显式释放，不能长期保存 `Gfx`、allocator 或 runtime owner。
 - Realtime/Offline 的 resolve pipeline 在 resize 时核对当前 present format；仅格式变化才创建替代并释放旧 pipeline，普通尺寸变化继续复用。
-- offline `accum_image` 不按 FIF 轮转，不复用 realtime GBuffer、DLSS 或 ReSTIR history；签名变化可立即失效，样本计数仅在相应 batch 提交返回后推进。
+- offline `accum_image` 不按 FIF 轮转，不复用 realtime GBuffer 或 DLSS 输入；签名变化可立即失效，样本计数仅在相应 batch 提交返回后推进。
 - Realtime/Offline 建图返回各自的提交候选，由 Renderer 在 queue submit 正常返回后消费；丢弃图或提交失败不推进计数/历史。无 TLAS 的清屏也须提交后才确认清零/断开连续帧；这不是 GPU 完成凭据。
 - Offline 在整个采样 batch 的样本数超出 u32 前明确停止；不饱和重复索引，也不自动清空历史。传入 accum shader 的历史数始终小于 u32::MAX，保证分母加一可表示。
 - GBuffer 三通道复用 shared `PerFrameImageSet` 的 image/view 生命周期；通道格式、usage 和几何/材质含义仍由 GBuffer 定义。
-- ReSTIR surface key 使用独立的四张 RGBA32F，保留位置/深度、着色法线/roughness、base_color/metallic、几何法线；current/history 与 reservoir 使用相同 FIF label。图像由 `RestirDiTargets` 拥有，普通 surface descriptor set 由 RT pass 拥有；不复用压缩 GBuffer。
 - 主视图与 Offline 中间输出只保留 storage、采样和传输用途；Resolve 的 color attachment 位于 swapchain。主视图不分配未被 pass 消费的 raster depth，DLSS depth 仍由自己的 input target 提供。
 - Target 与 Realtime/Offline RenderResources 由 owner 在 GPU safe point 显式销毁；不做逐层 unwind 回滚。
 - SHARC 保留三个 cache buffer 和两个 Resolve snapshot；clear 只初始化 cache，snapshot 在 Resolve 前完整覆盖，resize 不重建世界空间 cache。
@@ -58,9 +57,9 @@ AgX 保留输入矩阵、相对中灰 [-10,+6.5] log 范围和 default-contrast 
 适配为 256 bins、image 资源、精确边界权重与按 dt 的指数适应。设置、历史 reset 与锁定语义见
 [`render-configuration-and-temporal-state.md`](../../docs/design/render-configuration-and-temporal-state.md)。
 
-`PathTracingDebugChannel::is_radiance` 是唯一分类入口：Final、NEE/BRDF/emission 贡献、ReSTIR final
-contribution、SHARC cache radiance 使用同一显示变换；仅 Final 更新测光。法线、BaseColor、mask、
-权重和 heatmap 不应用曝光、调色、曲线或 dithering。Debug Image 原始资源查看器仍表达选中资源自身的数值。
+`PathTracingDebugChannel::is_radiance` 是唯一分类入口：Final、NEE/BRDF/emission 贡献和
+SHARC cache radiance 使用同一显示变换；仅 Final 更新测光。法线、BaseColor、mask 和 heatmap
+不应用曝光、调色、曲线或 dithering。Debug Image 原始资源查看器仍表达选中资源自身的数值。
 SHARC cache debug 在 Off 不读历史；hash/cache 两个表面通道在 primary miss 输出零。
 原始语义以 single-frame-rt 为准，DLSS 开启后仍可能影响最终显示；debug 不单独 reset 时域状态。
 显示变换非线性，贡献相加必须在线性 HDR 中验证；显示增强不等同于降低玻璃焦散的采样方差。

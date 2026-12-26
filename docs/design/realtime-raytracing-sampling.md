@@ -1,6 +1,6 @@
 # Realtime Ray Tracing Sampling
 
-> 类型：设计文档。本文记录 realtime RT 的积分、直接光候选和历史复用边界；具体 shader 字段以 ABI 为准。
+> 类型：设计文档。本文记录 realtime RT 的积分、直接光候选和调试边界；具体 shader 字段以 ABI 为准。
 
 ## 责任边界
 
@@ -51,8 +51,8 @@ path_throughput * light_radiance * BRDF_cos / light_pdf * MIS
 
 普通 NEE 和 BSDF 续路对有限正 proposal PDF 直接相除，不能用固定分母 floor 改变
 低概率方向的贡献；零、负或非有限 PDF 返回空贡献/终止样本。MIS 仍使用同一完整密度。
-这不保证任意 HDR、subnormal 或中间乘积都可表示。ReSTIR initial 使用同一实际 PDF，
-不设 inverse-PDF 或归一化分母的固定 floor；raw 权重的范围处理见下文。
+这不保证任意 HDR、subnormal 或中间乘积都可表示。普通 NEE 同样直接使用实际 PDF，
+不设置 inverse-PDF 或归一化分母的固定 floor。
 
 硬深度上限仍限制实际 trace 次数（主路径 16、SHARC Update 8）。每个已命中的末顶点
 保留 emission 与 NEE；因为不会生成下一次 BSDF trace，末顶点 NEE 使用权重 1，随后停止，
@@ -64,16 +64,15 @@ SHARC cache resampling 命中时仍以缓存 radiance 替换当前 directLightin
 analytic light 当前使用固定 `MIS = 1`，因为它没有完整的 BRDF-hit 竞争估计器。
 
 Point/spot 的 RT 表示是固定半径 0.005 m 的球面 emitter，color 为 radiance；不再额外乘
-点光式 inverse-square，几何衰减由其可见立体角产生。球外采样与 key 重建共用锥参数
+点光式 inverse-square，几何衰减由其可见立体角产生。球外采样使用锥参数
 `sin_max=r/d`、`1-cos_max=sin_max²/(1+sqrt(1-sin_max²))`，不以固定 sr 下限截掉远处小球。
-采样直接构造球面法线并存入 key，再用相对中心向量连接；重建要求该法线朝向当前视点，
-不能用随距离放大的 nearest-hit 容差接受背面。球内/过近的既有拒绝域不变。
+采样直接构造球面法线，再用相对中心向量连接；样本法线必须朝向当前视点，球内/过近的既有拒绝域不变。
 参考 PBRT `b4ce9687e6c695f5582997c61b0c66cf064bdb4a` `shapes.h::Sphere::Sample/PDF`：
 沿可见锥均匀采样并直接构造球面点；本项目使用有理化锥高代替小角度 Taylor 分支，
 保持原有 Y-up/世界坐标基、单位方向和无 TLAS analytic emitter 的限制。
-float 方向在远距离窄锥内仍有量化误差；同一视点的 key 往返不证明 ReSTIR 跨视点 Jacobian 正确。
+float 方向在远距离窄锥内仍有量化误差。
 
-Spot 的发射方向衰减由同一 RtDirectLighting 函数服务新采样和 key 重建，只乘 radiance，
+Spot 的发射方向衰减由 RtDirectLighting 函数用于采样，只乘 radiance，
 不修改球面 proposal PDF；锥外样本作为零贡献拒绝，不重抽样或重新归一化。CPU 校验
 `0 <= inner <= outer <= f32 π` 并准备方向。内锥为 1，外锥之外为 0，等角时采用包含边界
 的硬锥；非零过渡保留 `clamp((cos(theta)-cos(outer))/(cos(inner)-cos(outer)),0,1)`。
@@ -93,14 +92,14 @@ light 与一次 BSDF 采样的平方比值。先除以两者最大值再平方�
 epsilon 破坏互补权重或大 PDF 平方溢出；(0,0) 定义为零贡献，不为不存在的策略分配权重。
 参考 PBRT `b4ce9687e6c695f5582997c61b0c66cf064bdb4a` 的
 `src/pbrt/util/sampling.h::PowerHeuristic`，本项目用公共尺度归一化代替其单侧溢出分支。
-该数值改动不替代 PDF 生产端的合法性、candidate 分母、ReSTIR 归一化或 GPU FTZ 验证。
+该数值改动不替代 PDF 生产端的合法性、candidate 分母或 GPU FTZ 验证。
 
 
 ## 材质与坐标
 
 OpenPBR 是后续材质模型演进的基准，版本由根目录 `resources.toml` 中的 `openpbr-repo` 决定。
 当前实现尚未完整符合该模型；已实现子集和偏差必须与目标语义区分，不能仅凭参数同名直接映射。
-Realtime、Offline、NEE、ReSTIR 和 SHARC 应消费共同的材质语义与求值契约，
+Realtime、Offline、NEE 和 SHARC 应消费共同的材质语义与求值契约，
 采样或缓存优化不能隐式改变材质模型，也不能在消费者中另建一套材质公式。
 
 材质采样使用同一套顶点 UV，MaterialAccess 统一槽级纹理变换、sampler、色彩空间和 fallback。base color、metallic/roughness、normal、emissive 的 factor 与 texture 只组合一次。
@@ -116,16 +115,12 @@ BSDF 的观察方向必须在实际着色正半球，普通反射的出射方向
 统一拒绝无效方向。被拒绝的样本为终止的零贡献，不重采样或归一化剩余概率。delta 没有连续
 BRDF 值或密度；光滑界面显式报告无效观察输入，RR 同步归零。IOR=1 没有界面，仍直接透射。
 这只是现有着色模型的有效域，不保证反射/透射位于正确几何侧，也没有补偿法线扰动后的能量。
-ReSTIR surface key 分开保存着色法线和几何法线，current/history 共用解包检查。
-几何法线保留 traced hit 的单位 float 分量，用于重连 visibility 的 offset；不能从着色法线、
-normal map 或压缩 GBuffer 猜测。空 key 清空所有通道，非法输入在归一化前被拒绝。
-
 法线映射复用 MaterialAccess 的世界空间 TBN：normal 用 inverse transpose、tangent 用 model，
 handedness 乘 model determinant 的符号。authored tangent 使用原方向；缺失时按已变换 UV 的
 差分重建。因此 UV 旋转/镜像可能使两条路径不同。OpenPBR v1.1.1 的 Normal maps 章节要求
 单位向量与明确映射 metadata，却不规定唯一切线纹理参数化；不能据此宣称两条路径都符合
 同一种烘焙约定。统一切线生成/变换、双面与几何侧约束、shading-normal 能量处理需要一起设计，
-并同步 ReSTIR 几何输入和 RR guide；当前只记录提案，不以翻转或截断法线代替完整模型。
+并同步几何输入和 RR guide；当前只记录提案，不以翻转或截断法线代替完整模型。
 
 surface origin offset、shadow ray TMax、RT TMin/TMax 和 SHARC position bias 是不同语义，不能用同一个 epsilon 替代。世界量纲和 PDF 度量必须保持一致。
 
@@ -136,9 +131,9 @@ throughput 只传播 BSDF 等实际积分权重，不把 AO 或 debug 值混入 
 普通 Surface 当前使用 Lambert 加单次散射 GGX，dielectric F0 固定为默认 IOR=1.5 对应的 0.04，再按 metallic
 与 base color 插值；diffuse 尚未按 Fresnel 分配能量。这是现有模型偏差，不是 OpenPBR 的目标
 能量约定。Surface 的 CPU class 没有 IOR，ABI 中 ior=1 只是非 Transmission 的当前投影；
-`RtMaterialSampler::surface_f0` 统一主路径、NEE/ReSTIR 和 RR 的 Surface 反射参数；不能直接用
+`RtMaterialSampler::surface_f0` 统一主路径、NEE 和 RR 的 Surface 反射参数；不能直接用
 ABI 的占位值计算反射率。自定义 Surface IOR 仍不支持，导入继续拒绝；未来开放此参数必须
-一并修改 CPU/导入、ReSTIR surface key 和 RR，不能只替换一处公式。
+一并修改 CPU/导入、共享材质求值和 RR，不能只替换一处公式。
 
 `SpecularBrdf` 只承载共同 GGX 求值与采样。输入 normal/view/h 为单位向量，roughness 参数为
 alpha；Renderer 把艺术粗糙度 r 平方后传入。r≤0.02 走独立 delta，合法非 delta 域为 (0.02,1]。
@@ -203,101 +198,12 @@ delta 后的 sky miss 不套环境 MIS。SHARC 继续消费 radiance throughput�
 
 当前 r≤0.02 把整个 Surface 分类为纯 delta，非金属 diffuse 也随之消失；阈值两侧存在模型
 不连续。正确的 lobe 组合不能只改分类或粗糙度下限：需同步离散/连续 sample、eval/PDF、NEE、
-MIS、ReSTIR eligibility/key 与 RR guide，并结合前述层能量方案。rough Transmission 的
+MIS 与 RR guide，并结合前述层能量方案。rough Transmission 的
 反射 fallback 忽略 IOR/opacity，也不是已实现 rough BTDF。这些统一模型迁移只记录方案。
-
-## ReSTIR DI
-
-ReSTIR DI 只服务 camera primary visible surface；secondary bounce 继续走普通统一 NEE。
-
-initial 以 `target/pdf` 竞争，固定八次 proposal（包括零 target）参与归一化，finalized 输出
-M=1。temporal/spatial 复用保留来源的原始有效 M（包括小于 1 的正值），累计 M、竞争
-权重和校正分母不得分别抬高到 1；M=0 不参与复用。combine 以 `target_at_current * source_weight * source_M * J_current/J_source` 竞争；局部 raw sum 使用
-普通 float，不保存尾数/指数。finalize 仍计算
-`raw_sum * numerator / (selected_target * denominator)`；storage 图像格式不变。
-target 与最终 RGB 复用同源 BRDF/MIS，不重复除 PDF。
-RTXDI 参考为 v3.0.0 父仓库 `274141af082050c9d0ad6e01a2e591d0d66b7955`、
-Rtxdi 子库 `a14e079c727ed8c4fd3173bd2aea8244c9d9f6d6`，
-`DI/Reservoir.hlsli`；此处调整数值表示，不改变其加权竞争与归一化公式。
-
-候选池存在与 winner 有效是两个状态：合格 surface 完成八次 proposal 后，即使全为零，
-initial 仍输出 M=1；未采样、不合格或拒绝的来源才没有候选池。存储中的零估计池使用
-正 M、零 weight/target、无 winner/key，版本仍须匹配。temporal/spatial 接受此类池并累加 M，
-但不重建其候选；校正时仍在它的 source surface 上评估最终 winner，计入对应 target×M。
-否则复用会条件化到“至少采到一个正贡献候选”，造成偏差。final shade 仍只接受有效 winner。
-采样配置改变时必须拒绝整个历史池，包括没有 key 的零估计池；CPU 以实际提交帧的模式、
-sky sampling mode 和 analytic NEE 开关判断连续性。有效 winner 的 class mask
-还须在 shader 接受池之前匹配当前策略，不能只在重建失败后返回零 target 却继续累加旧 M。
-光源集合/分布变化由 sky 与 analytic 版本拒绝，零估计池也携带并检查这两个版本。
-有限零归一化结果保留 M 并清除 winner；非法统计不作为零估计接收。history cap 不把 M=0
-抬高到 1；spatial 的 8/16 候选选择按候选池 M 判断，不按是否存在 winner 判断。
-零估计没有可老化的 sample identity，输出 source_age=0；有效 winner 仍保留原年龄限制。
-此处对照同版 RTXDI `DI/InitialSampling.hlsli` 的无条件 M=1、`TemporalResampling.hlsli`
-的 previousM 与 `Reservoir.hlsli` 的独立 M 累加，不移植其整套采样策略。
-
-输入有效性、正分母和 streaming 权重检查保持。中间权重、M、piSum 或累计权重非有限时，
-立即将本次输出 reservoir 标记失败并停止后续合并；失败锁存只在 shader 局部存在，输出 M=0，
-不能被下一候选恢复成有效估计。finalize 继续检查乘积、正分母和最终 inverse PDF。
-超出普通 float 支持域时丢弃整个 reservoir，不夹紧权重；浮点舍入、下溢、24-bit RNG 与
-GPU FTZ 仍限制极小概率。这个范围取舍会丢失极端 HDR/低 PDF 的贡献，不能宣称完整复用
-无偏或任意 HDR 范围正确；必须结合无复用参考和多帧统计验收。
-
-有限光源 key 保存 light-side 点，`J_x=light_cos_x/distance_x²=dω_x/dA`。单面矩形和可见球面使用正余弦，HDRI 方向 key 的 J 比为 1。距离与余弦
-来自未偏移的几何连接，不使用 shadow ray 的偏移长度。有限大小的 point/spot sphere
-也必须转换；不能把它们当作零面积 delta point light。
-竞争把来源的立体角 inverse PDF 乘 J_current/J_source；校正将最终 winner 在各来源上的
-target 乘 J_source/J_current，再形成分子与 piSum。两种比例均计算为普通 float 的余弦比
-与距离比平方；方向和归一化公式保持，非有限中间值使本次 reservoir 失效。
-这样 reservoir 存储仍是其输出 surface 的立体角 target/inverse PDF，initial 和 final shade
-无需另乘 Jacobian，storage/ABI 不变。RTXDI FullSample 的 RAB 使用随机 UV 与条件 PDF
-配套定义 target；本项目保留物理 light-side key，不能仅复制它除 solidAnglePdf 的一步。
-此转换修复跨 surface 的度量，不消除 key 量化、GPU FTZ、历史 TLAS 和有限支持域的限制。
-
-```text
-path phase -> initial reservoir
--> temporal reuse -> spatial reuse
--> final visibility + current target
--> primary direct contribution
-```
-
-surface key、motion、depth、normal、roughness、base color 和 metallic 用于 history rejection。最终阶段在当前 surface 上重建 candidate 并重新 trace visibility，不复用历史 visibility。
-通过 visibility 后，final shade 一次计算未加权 BRDF/MIS 贡献，同时判定当前 target 非零，
-再乘 finalized inverse PDF；不另行调用 target 查询重复求值，也不再次除以 proposal PDF。
-
-target 的观察方向属于 source surface 的定义：候选在当前像素竞争时用当前相机，
-temporal 校正则用上一提交帧相机观察历史 surface；spatial 的双方都使用当前相机。
-历史方向由已有 prev_view 的刚体旋转/平移恢复，不能隐式读取当前 camera_pos。
-当前 Camera 产生刚体 view；若以后允许 view 缩放/shear，必须同步修改此恢复方式。
-历史 visibility 暂时仍查询当前 TLAS，这一近似不能由观察方向修正消除。
-
-temporal 先取第一个 surface-compatible 的搜索位置，再检查该处候选池；不按 winner
-有无继续搜索。spatial 对固定 offset 集合的两轮遍历使用同一接受条件与 8/16 次数，
-越界位置直接跳过。材质、法线、深度与位置阈值是限制复用范围的启发式，不是无偏证明。
-当前深度比较未补偿相机平移；搜索可缓解失配，但不保证
-找到对应样本。后续调整需连同提交帧历史、支持域和 GPU 画面验证，不能只放宽一个阈值。
-
-历史数组重投影使用 `pixel + MV + current_jitter - previous_jitter` 再舍入；MV 保持无 jitter
-的 previous-current 投影语义，jitter 使用像素坐标方向。previous jitter 随实际 ReSTIR
-提交确认保存，不能由当前 DLSS 序列推算；这只修正搜索中心，不保证邻域兼容性或画质。
-
-surface key A/B/C/D 使用 RGBA32F，依次保存 position/depth、着色法线/roughness、
-base_color/metallic、几何法线/0；几何法线补齐的是 visibility 输入，不改变现有 rejection 阈值。
-它们由 RestirDiTargets 按 FIF 持有，current/history 使用 RT pass 的独立普通 descriptor set，
-每 FIF 一份，在 Runtime 等待槽位完成后更新全部 binding；resize/shutdown 仍在 GPU safe point。
-temporal 与 surface 图像还会被后续一帧读作 history，覆盖前不能只依赖本槽旧提交的 FIF 等待。
-current 导入保持 GENERAL，并声明先前 RT storage 读写，交现有 graph barrier 约束跨帧访问；
-不能以 UNDEFINED_TOP 丢弃布局提前越过 history 读取。initial/final 仍只在本帧使用。
-reservoir 继续用 push set，surface 不占全局 bindless slot。设备需容纳 global、RT、SHARC、
-surface 共六个 set；RT 构造前检查该上限。每 FIF 新增 16 字节/像素的几何法线图像。
-
-resize、mode、sky/analytic version 变化会阻止旧 reservoir 继续复用。ReSTIR debug channel 只表达 ReSTIR 结果，不反向污染普通 NEE debug channel。
-
-temporal history 先推进 source_age，再统一执行 age<=8 的复用判断；过期来源不进入竞争、
-M 或 piSum。禁止先按旧年龄接受、再只从 winner 竞争中排除，留下不对应任何 proposal 的分母。
 
 ## Debug 边界
 
-surface-only debug 可以在当前事件后早退，减少不必要 path。`NeeHdri`、`NeeAnalytic` 描述普通 NEE 观测；ReSTIR final contribution 使用独立语义。
+surface-only debug 可以在当前事件后早退，减少不必要 path。`NeeHdri`、`NeeAnalytic` 描述普通 NEE 观测。
 
 debug mode、sky brightness 和 NEE 开关是 pass-local 控制，不改变 Runtime-owned target 尺寸、DLSS feature 或 RenderWorld asset sync。
 
@@ -306,14 +212,12 @@ debug mode、sky brightness 和 NEE 开关是 pass-local 控制，不改变 Runt
 - primary 输出、直接光和后续 bounce 使用明确的生命周期顺序。
 - 所有直接光 PDF 对外使用 solid angle 度量。
 - candidate 的 light-side radiance 不包含 BRDF、cos、MIS 或 path throughput。
-- ReSTIR 只替换 primary direct lighting，不改变 secondary NEE 契约。
 - 共享材质求值不能在 RT、raster、raycast 路径各自维护一份规则。
 
 ## 实现入口
 
 - [`raygen.slang`](../../renderer/shader/entry/renderer/realtime_rt/raygen.slang)
 - [`raygen_direct_lighting.slangi`](../../renderer/shader/lib/renderer/realtime_rt/raygen_direct_lighting.slangi)
-- [`restir_di.slangi`](../../renderer/shader/lib/renderer/realtime_rt/restir_di.slangi)
 - [`surface_hit.slangi`](../../renderer/shader/lib/renderer/realtime_rt/surface_hit.slangi)
 
 ## Sky 与 emissive
@@ -341,8 +245,8 @@ EnvMap 在选中 cell 内按球面积均匀生成方向：极区以距最近极�
 不能用任意 epsilon 或单个零 cell 的 uniform fallback 掩盖这些偏差。
 
 统一直接光入口只在 HDRI 与解析光源之间选择。解析光源关闭或为空时，HDRI 类概率为 1，
-否则两类各占 1/2。初采样、ReSTIR key 重建与环境 miss 的 MIS 都使用同一类概率。
-解析光源没有可命中的几何，不与 BSDF 续路竞争。ReSTIR D 保存 sky 版本、analytic 版本、key 有效位和零填充。
+否则两类各占 1/2。初采样与环境 miss 的 MIS 都使用同一类概率。
+解析光源没有可命中的几何，不与 BSDF 续路竞争。
 
 自发光表面只通过相机或后续路径命中贡献发射。普通材质累加后继续散射，纯发光材质在累加后终止。
 此处没有竞争采样策略，发射贡献取完整权重。小面积高亮光源的间接照明可能需要更多样本。
@@ -350,11 +254,11 @@ EnvMap 在选中 cell 内按球面积均匀生成方向：极区以距最近极�
 在未采样光源时处理命中发射的分支。这里只对几何发射采用该分支，保留天空的独立 MIS。
 
 矩形面积换算令 `s = distance * sqrt(select_pdf) / sqrt(area)`，再计算 `s * (s / light_cos)`。
-初采样和重建共同拒绝非有限输入、掠射退化和不可表示的密度。
+初采样拒绝非有限输入、掠射退化和不可表示的密度。
 
-矩形光源的新采样与 key 重建共用候选构造：半轴先缩放求法线，面积使用实际正有限值，
+矩形光源的新采样构造候选：半轴先缩放求法线，面积使用实际正有限值，
 不以固定面积下限代替退化判断；连接按 `(center-surface.position)+u*half_u+v*half_v`
-计算，避免小矩形局部偏移被大世界坐标吞掉。面积到立体角换算保留单面有符号余弦；key 的 UV 必须有限且位于 [-1,1]。class 概率仍在类内采样之后只乘一次。
+计算，避免小矩形局部偏移被大世界坐标吞掉。面积到立体角换算保留单面有符号余弦；UV 必须有限且位于 [-1,1]。class 概率仍在类内采样之后只乘一次。
 该计算不能恢复输入半轴/中心已丢失的精度，也不扩展 CPU 输入、BLAS 或可追踪尺度的保证。
 
 Analytic light 的有限连接从偏移起点重新指向原采样目标，以相对向量
@@ -373,7 +277,7 @@ analytic light v1 的 `MIS = 1` 是当前明确的设计限制；若以后加入
 - 新 light class 是否能表达 solid-angle PDF？
 - candidate 是否把 class probability 乘入 PDF？
 - visibility 是否保持 alpha-test 语义？
-- primary 与 secondary 路径是否误用同一 history？
+- 缓存或直接光估计是否越过了各自的适用阶段？
 - 新 debug 输出是否定义观测阶段？
 
 ## 非目标

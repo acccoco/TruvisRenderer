@@ -64,7 +64,7 @@ struct RtSharc
     /// 判断当前 hit 是否适合查询世界空间缓存（第九阶段守卫）。
     ///
     /// 不查询的情况：
-    /// - primary hit（depth 0）：保留 primary 细节与 primary ReSTIR 直接光。
+    /// - primary hit（depth 0）：保留 primary 细节与 primary 直接光。
     /// - 当前 surface 为 delta，或上一段 ray 来自 delta：缓存是低频出射 radiance，会抹平镜面/透射视图。
     /// - 到达该顶点的段长 < voxel 尺寸：缓存空间分辨率不足，会抹平接触阴影，应继续追踪。
     /// - glossy 锥角扩散 < voxel 分辨率：低粗糙度 lobe 需要更长段才安全，否则反射会被缓存模糊。

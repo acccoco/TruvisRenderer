@@ -88,11 +88,11 @@ hash capacity 为零时 Insert/Find fail-closed 返回无效索引；生产实�
 resolved 使用 fp16 radiance/sample count。整数回绕、fp16 饱和、超出坐标编码范围及
 非有限输入仍是明确支持域限制，不能从 shader 编译通过推断为已解决。
 
-cache 不参与 ReSTIR reservoir history，也不改变 GBuffer、DLSS motion vector、present target 或 RenderGraph 的资源 owner。
+cache 不改变 GBuffer、DLSS motion vector、present target 或 RenderGraph 的资源 owner。
 
 ## Debug 语义
 
-debug channel 必须说明它观测的是哪一个阶段：surface event、普通 NEE、ReSTIR reservoir、cache update、cache query 或最终输出。
+debug channel 必须说明它观测的是哪一个阶段：surface event、普通 NEE、cache update、cache query 或最终输出。
 
 旧 magic number、未声明的 shader 输出和“看起来像 accum”的值不能作为长期 UI 契约。新增 debug 通道时，先定义数据来源、颜色/数值范围、是否跨帧以及是否受 reset 影响。
 
@@ -107,14 +107,8 @@ radiance 通道只在 Update/On 读取本帧 Resolve 后的反射 radiance，Off
 hash/depth 使用数据通道；只有 Final 更新测光。启用 DLSS 时仍会重建这些输出，debug
 选择本身不 reset DLSS，最终图像可能含时域影响；不能据此保证逐像素黑色或未滤波颜色。
 
-primary 提前退出仍必须刷新本帧下游输入。surface-only 与 SHARC debug 不生成 ReSTIR
-新候选时，写入当前 surface key 和空 initial；miss 则写空 key 和空 initial，不能留下旧 FIF 内容。
-空 initial 表示没有新候选池，不等于强制清除合法 temporal history；后者仍经过 reset、
-版本、几何和年龄检查。切回正常输出时重新生成当前 initial，不为 debug selection 单独增加 reset。
-
-ReSTIR final phase 只为正常输出和 final contribution 通道重建、检查可见性并着色。
-initial weight / temporal valid 通道只读对应 reservoir；其它 debug 保留 path 输出，
-不执行无人消费的最终着色。这不省略 temporal/spatial phase，也不改变历史写入。
+primary debug 提前退出仍必须刷新本帧 GBuffer、DLSS 输入等下游资源。
+debug selection 不负责清空 SHARC 历史，也不为其增加额外 reset。
 
 ## 与 Runtime 的边界
 
@@ -160,7 +154,7 @@ throughput，随后终止该路径，不能再叠加本顶点 NEE；本地 emiss
 - cache 是否仍由 Renderer subsystem 拥有？
 - cache buffer 是否错误地按 FIF 或 render extent 分配？
 - update、resolve、query 的顺序是否清楚？
-- 命中是否改变 primary、DLSS 或 ReSTIR 语义？
+- 命中是否改变 primary 或 DLSS 语义？
 - debug channel 是否与普通 NEE 观测混淆？
 
 ## 非目标

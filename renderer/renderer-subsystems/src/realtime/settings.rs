@@ -15,11 +15,6 @@ pub struct RealtimeRenderSettings
     /// 这是 RT 主流程的 pass-local 配置，不影响 engine runtime 的 target 尺寸、DLSS history
     /// 或全局 per-frame UBO，因此不放入 engine runtime-owned render state。
     pub debug_channel: PathTracingDebugChannel,
-    /// Primary visible surface ReSTIR DI 模式。
-    ///
-    /// 这是 realtime 渲染子系统私有的 temporal lighting 开关；默认 Off，确保现有 unified NEE
-    /// 路径可直接回退。reservoir history 不进入 DLSS state，也不读取 DLSS output。
-    pub restir_di_mode: RtRestirDiMode,
     /// SHARC world-space radiance cache 模式。
     ///
     /// 默认 Off；`Update` 只维护，`On` 允许后续 bounce 命中后终止路径。
@@ -36,7 +31,6 @@ impl Default for RealtimeRenderSettings
     {
         Self {
             debug_channel: PathTracingDebugChannel::Final,
-            restir_di_mode: RtRestirDiMode::initial_mode_from_env(),
             sharc_mode: RtSharcMode::initial_mode_from_env(),
             sharc_scene_scale: 50.0,
         }
@@ -100,82 +94,6 @@ impl RtSharcMode
         match Self::from_config_value(&value) {
             Some(mode) => {
                 log::info!("Initial SHARC mode from {ENV_NAME}={value}: {mode:?}");
-                mode
-            }
-            None => {
-                log::warn!("Ignoring unsupported {ENV_NAME} value: {value}");
-                Self::Off
-            }
-        }
-    }
-}
-
-/// Primary visible surface ReSTIR DI 模式。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum RtRestirDiMode
-{
-    /// 完全保留当前 unified NEE 路径。
-    #[default]
-    Off,
-    /// 只生成 initial reservoir，并在 final shade 阶段重新做 visibility。
-    InitialOnly,
-    /// 在 initial 基础上加入上一帧 reservoir temporal reuse。
-    Temporal,
-    /// temporal 后追加邻域 reservoir spatial reuse。
-    TemporalSpatial,
-}
-
-impl RtRestirDiMode
-{
-    pub const ALL: [Self; 4] = [Self::Off, Self::InitialOnly, Self::Temporal, Self::TemporalSpatial];
-
-    pub fn label(self) -> &'static str
-    {
-        match self {
-            Self::Off => "Off",
-            Self::InitialOnly => "InitialOnly",
-            Self::Temporal => "Temporal",
-            Self::TemporalSpatial => "TemporalSpatial",
-        }
-    }
-
-    pub fn shader_mode(self) -> u32
-    {
-        match self {
-            Self::Off => 0,
-            Self::InitialOnly => 1,
-            Self::Temporal => 2,
-            Self::TemporalSpatial => 3,
-        }
-    }
-
-    pub fn is_enabled(self) -> bool
-    {
-        self != Self::Off
-    }
-
-    fn from_config_value(value: &str) -> Option<Self>
-    {
-        let normalized = value.trim().to_ascii_lowercase().replace(['_', '-', ' '], "");
-        match normalized.as_str() {
-            "off" => Some(Self::Off),
-            "initialonly" | "initial" => Some(Self::InitialOnly),
-            "temporal" => Some(Self::Temporal),
-            "temporalspatial" | "spatial" => Some(Self::TemporalSpatial),
-            _ => None,
-        }
-    }
-
-    fn initial_mode_from_env() -> Self
-    {
-        const ENV_NAME: &str = "TRUVIS_RESTIR_DI_MODE";
-        let Ok(value) = env::var(ENV_NAME) else {
-            return Self::Off;
-        };
-
-        match Self::from_config_value(&value) {
-            Some(mode) => {
-                log::info!("Initial ReSTIR DI mode from {ENV_NAME}={value}: {mode:?}");
                 mode
             }
             None => {

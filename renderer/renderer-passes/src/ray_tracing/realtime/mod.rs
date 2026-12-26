@@ -5,12 +5,9 @@ mod graph;
 mod pipeline;
 
 use ash::vk;
-use itertools::Itertools;
-
 use truvis_gfx::{
     basic::bytes::BytesConvert,
-    commands::{barrier::GfxImageBarrier, command_buffer::GfxCommandBuffer},
-    core::device::GfxDevice,
+    commands::command_buffer::GfxCommandBuffer,
     descriptors::{
         descriptor::{GfxDescriptorSet, GfxDescriptorSetLayout},
         descriptor_pool::GfxDescriptorPool,
@@ -19,51 +16,16 @@ use truvis_gfx::{
     utilities::descriptor_cursor::GfxDescriptorCursor,
 };
 use truvis_render_foundation::{
-    frame_label::FrameLabel,
     handles::{GfxImageHandle, GfxImageViewHandle},
     render_scene_view::RenderSceneView,
 };
 use truvis_render_runtime::RenderPassRecordCtx;
 use truvis_renderer_shader_binding::gpu;
 
-use self::descriptors::{RealtimeRtDescriptorBinding, RestirSurfaceDescriptorBinding, SharcDescriptorBinding};
+use self::descriptors::{RealtimeRtDescriptorBinding, SharcDescriptorBinding};
 use super::pipeline::GfxRtPipeline;
 
-pub use graph::{RealtimeRtRgPass, RestirReservoirRgImages, RestirSurfaceKeyRgImages};
-
-/// ReSTIR DI reservoir pass image handles。
-///
-/// 实时渲染子系统负责资源生命周期，Pass 只关心当前 descriptor 绑定需要的
-/// Vulkan image/view handle，避免把 Renderer 层 target owner 类型反向暴露到 pass 实现里。
-#[derive(Clone, Copy)]
-pub struct RestirReservoirPassImages
-{
-    pub a: GfxImageHandle,
-    pub a_view: GfxImageViewHandle,
-    pub b: GfxImageHandle,
-    pub b_view: GfxImageViewHandle,
-    pub c: GfxImageHandle,
-    pub c_view: GfxImageViewHandle,
-    pub d: GfxImageHandle,
-    pub d_view: GfxImageViewHandle,
-}
-
-/// ReSTIR DI primary surface key pass image handles。
-///
-/// 这四张图像在 pass 内按 current/history 分别绑定。它们保存 ReSTIR 自己的 primary
-/// surface 签名，不能被 DLSS/RR GBuffer 替代。
-#[derive(Clone, Copy)]
-pub struct RestirSurfaceKeyPassImages
-{
-    pub a: GfxImageHandle,
-    pub a_view: GfxImageViewHandle,
-    pub b: GfxImageHandle,
-    pub b_view: GfxImageViewHandle,
-    pub c: GfxImageHandle,
-    pub c_view: GfxImageViewHandle,
-    pub d: GfxImageHandle,
-    pub d_view: GfxImageViewHandle,
-}
+pub use graph::RealtimeRtRgPass;
 
 /// 传入 pass 的数据
 pub struct RealtimeRtPassData
@@ -80,15 +42,6 @@ pub struct RealtimeRtPassData
     pub sky_brightness: f32,
     /// 是否启用 analytic light NEE。
     pub analytic_nee_enabled: bool,
-    /// Primary ReSTIR DI shader 模式。
-    pub restir_di_mode: u32,
-    /// 当前 previous frame label 的 temporal reservoir / surface key 是否可参与 temporal reuse。
-    /// 该标志只表达 CPU 侧 frame/reset/mode 连续性；scene light 版本仍由 shader metadata 拒绝。
-    pub restir_history_valid: bool,
-
-    /// 当前减上一提交帧的采样 jitter，单位像素；只修正 ReSTIR 的历史数组索引。
-    pub restir_history_jitter_delta: [f32; 2],
-
     // ========== SHARC world-space radiance cache ==========
     // buffer 句柄不在这里传：它们是持久资源，已在 pass 创建时写入 SHARC regular descriptor set。
     // 这里只传每帧可调的 push constant 参数。
@@ -100,14 +53,6 @@ pub struct RealtimeRtPassData
     pub sharc_scene_scale: f32,
     /// 本次维护前清理旧语义的 cache；只影响命令录制，不进入 shader ABI。
     pub sharc_reset: bool,
-
-    // ========== ReSTIR DI 数据 ==========
-    pub restir_initial: RestirReservoirPassImages,
-    pub restir_temporal: RestirReservoirPassImages,
-    pub restir_final: RestirReservoirPassImages,
-    pub restir_history: RestirReservoirPassImages,
-    pub restir_surface: RestirSurfaceKeyPassImages,
-    pub restir_history_surface: RestirSurfaceKeyPassImages,
 
     // ========== GBuffer 数据 ==========
     /// GBufferA：world-space forward/shading normal.xyz + 粗糙度 roughness
@@ -152,33 +97,18 @@ pub struct RealtimeRtPass
     sharc_descriptor_set: GfxDescriptorSet<SharcDescriptorBinding>,
     /// 借用与 descriptor 相同的三个 cache buffer，供 reset fill；owner 仍为 SharcTargets。
     sharc_cache_buffers: [vk::Buffer; 3],
-
-    /// 每 FIF 槽位一份；仅在 Runtime 等待该槽位完成后更新，避免覆盖仍在 GPU 使用的 binding。
-    surface_descriptor_set_layout: GfxDescriptorSetLayout<RestirSurfaceDescriptorBinding>,
-    surface_descriptor_pool: GfxDescriptorPool,
-    surface_descriptor_sets: [GfxDescriptorSet<RestirSurfaceDescriptorBinding>; FrameLabel::COUNT],
 }
 impl RealtimeRtPass
 {
-    /// 单次调用录制本帧全部 phase；Runtime 必须已等待本 FIF 槽位完成。
-    /// surface set 在录制前更新一次；resize 后以新 view 覆盖全部 binding，再允许提交。
+    /// 单次调用录制本帧主路径与 SHARC 维护阶段；Runtime 必须已等待本 FIF 槽位完成。
     pub fn ray_trace(
         &self,
-        device: &GfxDevice,
         record_ctx: &RenderPassRecordCtx<'_>,
         render_scene: &dyn RenderSceneView,
         cmd: &GfxCommandBuffer,
         pass_data: RealtimeRtPassData,
     )
     {
-        const RESTIR_DI_MODE_OFF: u32 = 0;
-        const RESTIR_DI_MODE_INITIAL_ONLY: u32 = 1;
-        const RESTIR_DI_MODE_TEMPORAL_SPATIAL: u32 = 3;
-        const RESTIR_DI_PHASE_PATH: u32 = 0;
-        const RESTIR_DI_PHASE_TEMPORAL: u32 = 1;
-        const RESTIR_DI_PHASE_SPATIAL: u32 = 2;
-        const RESTIR_DI_PHASE_FINAL: u32 = 3;
-
         // SHARC sub-pass 常量，必须与 `renderer/shader/abi/realtime_rt/mod.slangi`
         // 的 SHARC_PHASE_* 保持一致。
         const SHARC_MODE_OFF: u32 = 0;
@@ -195,9 +125,6 @@ impl RealtimeRtPass
             return;
         };
 
-        let image = |handle: GfxImageHandle| {
-            record_ctx.gfx_resource_registry.get_image(handle).expect("RealtimeRtPass: image handle not found").handle()
-        };
         let image_view = |handle: GfxImageViewHandle| {
             record_ctx
                 .gfx_resource_registry
@@ -217,70 +144,6 @@ impl RealtimeRtPass
         let rr_diffuse_albedo_view = image_view(pass_data.rr_diffuse_albedo_view);
         let rr_specular_albedo_view = image_view(pass_data.rr_specular_albedo_view);
         let rr_specular_hit_distance_view = image_view(pass_data.rr_specular_hit_distance_view);
-
-        // 显式展开 reservoir push / surface regular 的 A/B/C/D，与 owner shader ABI 逐项对应。
-        let restir_initial_a_view = image_view(pass_data.restir_initial.a_view);
-        let restir_initial_b_view = image_view(pass_data.restir_initial.b_view);
-        let restir_initial_c_view = image_view(pass_data.restir_initial.c_view);
-        let restir_initial_d_view = image_view(pass_data.restir_initial.d_view);
-        let restir_temporal_a_view = image_view(pass_data.restir_temporal.a_view);
-        let restir_temporal_b_view = image_view(pass_data.restir_temporal.b_view);
-        let restir_temporal_c_view = image_view(pass_data.restir_temporal.c_view);
-        let restir_temporal_d_view = image_view(pass_data.restir_temporal.d_view);
-        let restir_final_a_view = image_view(pass_data.restir_final.a_view);
-        let restir_final_b_view = image_view(pass_data.restir_final.b_view);
-        let restir_final_c_view = image_view(pass_data.restir_final.c_view);
-        let restir_final_d_view = image_view(pass_data.restir_final.d_view);
-        let restir_history_a_view = image_view(pass_data.restir_history.a_view);
-        let restir_history_b_view = image_view(pass_data.restir_history.b_view);
-        let restir_history_c_view = image_view(pass_data.restir_history.c_view);
-        let restir_history_d_view = image_view(pass_data.restir_history.d_view);
-        let restir_surface_a_view = image_view(pass_data.restir_surface.a_view);
-        let restir_surface_b_view = image_view(pass_data.restir_surface.b_view);
-        let restir_surface_c_view = image_view(pass_data.restir_surface.c_view);
-        let restir_surface_d_view = image_view(pass_data.restir_surface.d_view);
-        let restir_history_surface_a_view = image_view(pass_data.restir_history_surface.a_view);
-        let restir_history_surface_b_view = image_view(pass_data.restir_history_surface.b_view);
-        let restir_history_surface_c_view = image_view(pass_data.restir_history_surface.c_view);
-        let restir_history_surface_d_view = image_view(pass_data.restir_history_surface.d_view);
-
-        // 同一 command buffer 中连续执行 path/temporal/spatial/final 多个 TraceRays。
-        // 这些图像可能在相邻 phase 间先写后读或读写同图，因此统一纳入 ray-tracing
-        // shader read/write barrier 集合；history 图像虽然只读，加入 barrier 可保持同步模板简单且安全。
-        let phase_images = [
-            pass_data.single_frame_output,
-            pass_data.gbuffer_a,
-            pass_data.gbuffer_b,
-            pass_data.gbuffer_c,
-            pass_data.motion_vectors,
-            pass_data.restir_initial.a,
-            pass_data.restir_initial.b,
-            pass_data.restir_initial.c,
-            pass_data.restir_initial.d,
-            pass_data.restir_temporal.a,
-            pass_data.restir_temporal.b,
-            pass_data.restir_temporal.c,
-            pass_data.restir_temporal.d,
-            pass_data.restir_final.a,
-            pass_data.restir_final.b,
-            pass_data.restir_final.c,
-            pass_data.restir_final.d,
-            pass_data.restir_history.a,
-            pass_data.restir_history.b,
-            pass_data.restir_history.c,
-            pass_data.restir_history.d,
-            pass_data.restir_surface.a,
-            pass_data.restir_surface.b,
-            pass_data.restir_surface.c,
-            pass_data.restir_surface.d,
-            pass_data.restir_history_surface.a,
-            pass_data.restir_history_surface.b,
-            pass_data.restir_history_surface.c,
-            pass_data.restir_history_surface.d,
-        ]
-        .into_iter()
-        .map(image)
-        .collect_vec();
 
         cmd.begin_label("Ray trace", glam::vec4(0.0, 1.0, 0.0, 1.0));
 
@@ -343,138 +206,7 @@ impl RealtimeRtPass
                     0,
                     image_info!(rr_specular_hit_distance_view),
                 ),
-                RealtimeRtDescriptorBinding::restir_initial_a().write_image(
-                    vk::DescriptorSet::null(),
-                    0,
-                    image_info!(restir_initial_a_view),
-                ),
-                RealtimeRtDescriptorBinding::restir_initial_b().write_image(
-                    vk::DescriptorSet::null(),
-                    0,
-                    image_info!(restir_initial_b_view),
-                ),
-                RealtimeRtDescriptorBinding::restir_initial_c().write_image(
-                    vk::DescriptorSet::null(),
-                    0,
-                    image_info!(restir_initial_c_view),
-                ),
-                RealtimeRtDescriptorBinding::restir_initial_d().write_image(
-                    vk::DescriptorSet::null(),
-                    0,
-                    image_info!(restir_initial_d_view),
-                ),
-                RealtimeRtDescriptorBinding::restir_temporal_a().write_image(
-                    vk::DescriptorSet::null(),
-                    0,
-                    image_info!(restir_temporal_a_view),
-                ),
-                RealtimeRtDescriptorBinding::restir_temporal_b().write_image(
-                    vk::DescriptorSet::null(),
-                    0,
-                    image_info!(restir_temporal_b_view),
-                ),
-                RealtimeRtDescriptorBinding::restir_temporal_c().write_image(
-                    vk::DescriptorSet::null(),
-                    0,
-                    image_info!(restir_temporal_c_view),
-                ),
-                RealtimeRtDescriptorBinding::restir_temporal_d().write_image(
-                    vk::DescriptorSet::null(),
-                    0,
-                    image_info!(restir_temporal_d_view),
-                ),
-                RealtimeRtDescriptorBinding::restir_final_a().write_image(
-                    vk::DescriptorSet::null(),
-                    0,
-                    image_info!(restir_final_a_view),
-                ),
-                RealtimeRtDescriptorBinding::restir_final_b().write_image(
-                    vk::DescriptorSet::null(),
-                    0,
-                    image_info!(restir_final_b_view),
-                ),
-                RealtimeRtDescriptorBinding::restir_final_c().write_image(
-                    vk::DescriptorSet::null(),
-                    0,
-                    image_info!(restir_final_c_view),
-                ),
-                RealtimeRtDescriptorBinding::restir_final_d().write_image(
-                    vk::DescriptorSet::null(),
-                    0,
-                    image_info!(restir_final_d_view),
-                ),
-                RealtimeRtDescriptorBinding::restir_history_a().write_image(
-                    vk::DescriptorSet::null(),
-                    0,
-                    image_info!(restir_history_a_view),
-                ),
-                RealtimeRtDescriptorBinding::restir_history_b().write_image(
-                    vk::DescriptorSet::null(),
-                    0,
-                    image_info!(restir_history_b_view),
-                ),
-                RealtimeRtDescriptorBinding::restir_history_c().write_image(
-                    vk::DescriptorSet::null(),
-                    0,
-                    image_info!(restir_history_c_view),
-                ),
-                RealtimeRtDescriptorBinding::restir_history_d().write_image(
-                    vk::DescriptorSet::null(),
-                    0,
-                    image_info!(restir_history_d_view),
-                ),
             ],
-        );
-
-        let surface_set = self.surface_descriptor_sets[*frame_label].handle();
-        device.write_descriptor_sets(&[
-            RestirSurfaceDescriptorBinding::restir_surface_a().write_image(
-                surface_set,
-                0,
-                image_info!(restir_surface_a_view),
-            ),
-            RestirSurfaceDescriptorBinding::restir_surface_b().write_image(
-                surface_set,
-                0,
-                image_info!(restir_surface_b_view),
-            ),
-            RestirSurfaceDescriptorBinding::restir_surface_c().write_image(
-                surface_set,
-                0,
-                image_info!(restir_surface_c_view),
-            ),
-            RestirSurfaceDescriptorBinding::restir_surface_d().write_image(
-                surface_set,
-                0,
-                image_info!(restir_surface_d_view),
-            ),
-            RestirSurfaceDescriptorBinding::restir_history_surface_a().write_image(
-                surface_set,
-                0,
-                image_info!(restir_history_surface_a_view),
-            ),
-            RestirSurfaceDescriptorBinding::restir_history_surface_b().write_image(
-                surface_set,
-                0,
-                image_info!(restir_history_surface_b_view),
-            ),
-            RestirSurfaceDescriptorBinding::restir_history_surface_c().write_image(
-                surface_set,
-                0,
-                image_info!(restir_history_surface_c_view),
-            ),
-            RestirSurfaceDescriptorBinding::restir_history_surface_d().write_image(
-                surface_set,
-                0,
-                image_info!(restir_history_surface_d_view),
-            ),
-        ]);
-        cmd.bind_descriptor_sets(
-            vk::PipelineBindPoint::RAY_TRACING_KHR,
-            self.pipeline.pipeline_layout,
-            gpu::renderer::render_passes::realtime_rt::SURFACE_SET_NUM,
-            &[surface_set],
-            None,
         );
 
         cmd.bind_descriptor_sets(
@@ -502,17 +234,10 @@ impl RealtimeRtPass
             sky_sampling_mode: pass_data.sky_sampling_mode,
             sky_brightness: pass_data.sky_brightness,
             analytic_nee_enabled: u32::from(pass_data.analytic_nee_enabled),
-            restir_di_mode: pass_data.restir_di_mode,
-            restir_di_phase: RESTIR_DI_PHASE_PATH,
-            restir_history_valid: u32::from(pass_data.restir_history_valid),
             sharc_mode: pass_data.sharc_mode,
             sharc_phase: SHARC_PHASE_NONE,
             sharc_capacity: pass_data.sharc_capacity,
             sharc_scene_scale: pass_data.sharc_scene_scale,
-            restir_history_jitter_delta: gpu::Float2 {
-                x: pass_data.restir_history_jitter_delta[0],
-                y: pass_data.restir_history_jitter_delta[1],
-            },
         };
 
         let trace_extent = [
@@ -552,27 +277,6 @@ impl RealtimeRtPass
                 )
                 .dst_stage_mask(vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR)
                 .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE)]);
-        };
-
-        let barrier_phase_images = || {
-            let image_barriers = phase_images
-                .iter()
-                .map(|image| {
-                    GfxImageBarrier::new()
-                        .image(*image)
-                        .image_aspect_flag(vk::ImageAspectFlags::COLOR)
-                        .src_mask(
-                            vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR,
-                            vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::SHADER_READ,
-                        )
-                        .dst_mask(
-                            vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR,
-                            vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE,
-                        )
-                })
-                .collect_vec();
-
-            cmd.image_memory_barrier(vk::DependencyFlags::empty(), &image_barriers);
         };
 
         // 统一入口承接持久 cache 的初始化与上一帧访问；Off 的 shader 不消费缓存内容。
@@ -622,35 +326,6 @@ impl RealtimeRtPass
 
         for spp_idx in 0..spp {
             push_constant.spp_idx = spp_idx;
-            push_constant.restir_di_phase = RESTIR_DI_PHASE_PATH;
-
-            // 在 spp 之间，需要插入一个 image barrier，确保上一次的写入被下一次读取到。
-            if spp_idx != 0 {
-                barrier_phase_images();
-            }
-
-            push_and_trace(&push_constant, trace_extent);
-
-            if pass_data.restir_di_mode == RESTIR_DI_MODE_OFF {
-                continue;
-            }
-
-            // ReSTIR DI 的 path phase 只生成 initial reservoir 和 surface key；temporal/spatial/final
-            // 都依赖这些 storage image 的结果，因此每个 phase 之间必须显式插入 shader barrier。
-            barrier_phase_images();
-            if pass_data.restir_di_mode != RESTIR_DI_MODE_INITIAL_ONLY {
-                push_constant.restir_di_phase = RESTIR_DI_PHASE_TEMPORAL;
-                push_and_trace(&push_constant, trace_extent);
-                barrier_phase_images();
-
-                if pass_data.restir_di_mode == RESTIR_DI_MODE_TEMPORAL_SPATIAL {
-                    push_constant.restir_di_phase = RESTIR_DI_PHASE_SPATIAL;
-                    push_and_trace(&push_constant, trace_extent);
-                    barrier_phase_images();
-                }
-            }
-
-            push_constant.restir_di_phase = RESTIR_DI_PHASE_FINAL;
             push_and_trace(&push_constant, trace_extent);
         }
 

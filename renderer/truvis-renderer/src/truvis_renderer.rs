@@ -60,7 +60,6 @@ pub struct TruvisRenderer {
     focused: bool,
     dlss: Dlss,
     view_accum: ViewAccumState,
-    restir_reset_pending: bool,
 
     /// App 提供、RenderThread 独占的 CPU scene 与 Editor 业务 Client。
     client: Box<dyn RendererClient>,
@@ -143,7 +142,6 @@ impl TruvisRenderer {
             focused: true,
             dlss: Dlss::new(DLSS_MOTION_VECTOR_INVALID_VALUE),
             view_accum: Default::default(),
-            restir_reset_pending: false,
             client,
         }
     }
@@ -498,14 +496,12 @@ impl Renderer for TruvisRenderer {
         self.debug_image_selection.normalize_options(debug_image_options);
         if self.dlss.update(ctx, self.render_mode == RenderMode::Realtime).expect("DLSS update configuration failed") {
             self.view_accum.reset();
-            self.restir_reset_pending = true;
         }
         self.view_accum.update(self.frame_view.accum_signature());
     }
 
     fn after_prepare(&mut self, ctx: &mut RenderRuntimeRayCastCtx<'_>) {
         if ctx.history_invalidated() {
-            self.restir_reset_pending = true;
             self.view_accum.reset();
             self.dlss.reset();
         }
@@ -544,7 +540,6 @@ impl Renderer for TruvisRenderer {
     fn on_resize(&mut self, ctx: &mut RendererResizeCtx<'_>) {
         self.dlss.resize(&mut ctx.runtime).expect("DLSS resize configuration failed");
         self.view_accum.reset();
-        self.restir_reset_pending = true;
         self.realtime.on_resize(&mut ctx.runtime);
         self.offline.on_resize(&mut ctx.runtime);
         self.selection_outline.on_resize(&mut ctx.runtime);
@@ -610,7 +605,6 @@ impl Renderer for TruvisRenderer {
                         &subsystem_ctx,
                         &self.path_tracing_common_settings,
                         &dlss_frame,
-                        self.restir_reset_pending,
                     );
                     (display, MainViewCommit::Realtime(commit))
                 }
@@ -715,9 +709,6 @@ impl Renderer for TruvisRenderer {
             MainViewCommit::Offline(commit) => self.offline.finish_rendered_frame(commit),
         }
         self.dlss.finish_rendered_frame(scene_submitted, dlss_frame);
-        if scene_submitted && self.render_mode == RenderMode::Realtime {
-            self.restir_reset_pending = false;
-        }
         scene_submitted
     }
 

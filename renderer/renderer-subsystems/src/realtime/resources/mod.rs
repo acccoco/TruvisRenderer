@@ -1,7 +1,6 @@
 //! Realtime 渲染子系统持有的窗口尺寸图像与长期 temporal 资源。
 
 mod dlss;
-mod restir;
 mod sharc;
 
 use ash::vk;
@@ -18,7 +17,6 @@ use truvis_render_runtime::{
 };
 
 pub use dlss::{DlssRrInputTargets, DlssSrInputTargets};
-pub use restir::{RestirDiTargets, RestirReservoirTarget, RestirSurfaceKeyTarget};
 pub use sharc::SharcTargets;
 
 /// Realtime 渲染子系统工作图像：单帧 ray tracing 输出。

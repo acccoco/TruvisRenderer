@@ -2,7 +2,7 @@
 /// @brief offline RT raygen 入口编排。
 ///
 /// 离线 raygen 只负责生成当前 sample 的 HDR path tracing 结果。它复用 realtime RT 的
-/// 材质、NEE、MIS 和 path state helper，但不写 GBuffer、DLSS input 或 ReSTIR reservoir。
+/// 材质、NEE、MIS 和 path state helper，但不写 GBuffer 或 DLSS input。
 
 #include "lib/renderer/offline_rt/payload.slangi"
 

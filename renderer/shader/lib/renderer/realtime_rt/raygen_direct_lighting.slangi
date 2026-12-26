@@ -12,32 +12,6 @@
 #include "lib/engine/lighting/mis.slangi"
 #include "lib/renderer/realtime_rt/raygen_material.slangi"
 
-struct RtLightSampleKey
-{
-    /// 该 key 描述的是 light-side 样本身份，而不是从某个旧 shading point 出发的方向。
-    /// ReSTIR temporal/spatial reuse 必须先在当前 surface 上重建候选，再评估 target/visibility。
-    uint kind;
-    uint light_index;
-    /// 记录生成 key 时启用的 light class 集合。temporal/spatial 复用时如果开关发生变化，
-    /// 旧 key 的 proposal PDF 已经不再属于当前统一 light strategy，必须拒绝。
-    uint class_mask;
-    bool valid;
-    /// light-side 参数：HDRI 存方向，sphere analytic 存 sample normal，
-    /// area light 存局部 [-1,1]x[-1,1] 参数。这里不保存旧 shading point 的 direction/distance。
-    float4 sample;
-
-    static RtLightSampleKey empty()
-    {
-        RtLightSampleKey key;
-        key.kind = 0;
-        key.light_index = 0;
-        key.class_mask = 0;
-        key.valid = false;
-        key.sample = float4(0.0f);
-        return key;
-    }
-};
-
 struct RtLightCandidate
 {
     /// HDRI 与解析光源共用同一套候选评估与可见性测试。
@@ -47,16 +21,12 @@ struct RtLightCandidate
     /// 有限光源使用实际距离；HDRI 作为无限远环境光使用较大的 ray TMax。
     float distance;
 
-    /// 有限 emitter 的正 light-side cosine；与未偏移的 distance 一起定义 dω/dA。
-    /// 只用于同一 light-side key 的 ReSTIR 重连，HDRI 方向映射的 Jacobian 为 1。
-    float light_cos;
     /// light 侧 radiance，不包含 BRDF、cos、MIS 或 path throughput。
     float3 radiance;
-    /// light sample 的 solid-angle PDF。直接光、BRDF miss 和后续 reservoir 都必须使用同一度量。
+    /// light sample 的 solid-angle PDF。直接光和 BRDF miss 必须使用同一度量。
     float solid_angle_pdf;
     /// 与候选方向/距离配套的 visibility ray。所有候选先生成 ray，再统一做遮挡测试。
     RayDesc shadow_ray;
-    RtLightSampleKey sample_key;
     bool valid;
 
     static uint kind_hdri()
@@ -92,14 +62,12 @@ struct RtLightCandidate
         candidate.kind = 0;
         candidate.direction = float3(0.0f);
         candidate.distance = 0.0f;
-        candidate.light_cos = 0.0f;
         candidate.radiance = float3(0.0f);
         candidate.solid_angle_pdf = 0.0f;
         candidate.shadow_ray.Origin = float3(0.0f);
         candidate.shadow_ray.Direction = float3(0.0f, 1.0f, 0.0f);
         candidate.shadow_ray.TMin = 0.0f;
         candidate.shadow_ray.TMax = 0.0f;
-        candidate.sample_key = RtLightSampleKey::empty();
         candidate.valid = false;
         return candidate;
     }
@@ -125,16 +93,6 @@ struct RtDirectLightingSample
 
 struct RtDirectLighting
 {
-    static uint light_class_mask_hdri()
-    {
-        return 1u;
-    }
-
-    static uint light_class_mask_analytic()
-    {
-        return 2u;
-    }
-
     /// shadow ray 只需要判断是否有任何可见几何遮挡，不运行 closest-hit。
     ///
     /// 这里用 RayQuery inline path，是为了把 NEE 阴影测试保持在 raygen helper 内，不增加额外
@@ -172,7 +130,7 @@ struct RtDirectLighting
     {
         RayDesc ray;
         /// 按几何法线推出起点；沿 light_dir 推出不能可靠消除掠射角的自遮挡。
-        /// 新采样和重建共用连接，避免 ReSTIR 放大两条路径的可见性差异。
+        /// 新采样和可见性连接共用几何，确保两者使用同一未偏移连接与偏移起点。
         ray.Origin = offset_ray_origin(surface.position, surface.origin_normal, light_dir);
         ray.Direction = light_dir;
         ray.TMin = RT_PRIMARY_T_MIN;
@@ -230,11 +188,6 @@ struct RtDirectLighting
         candidate.solid_angle_pdf = solid_angle_pdf;
 
         candidate.shadow_ray = make_visibility_ray(surface, light_dir, candidate.distance, false);
-        candidate.sample_key.kind = RtLightCandidate::kind_hdri();
-        candidate.sample_key.light_index = 0;
-        candidate.sample_key.class_mask = current_light_class_mask();
-        candidate.sample_key.sample = float4(light_dir, 0.0f);
-        candidate.sample_key.valid = true;
 
         const float2 env_uv = EnvMap::dir_to_uv(light_dir);
         // sky brightness 是 app 层 radiance 倍率；MIS 权重只处理采样策略概率，不负责曝光。
@@ -259,7 +212,7 @@ struct RtDirectLighting
         }
 
         /// 先构造无量纲距离，避免 select_pdf/area 中间溢出或下溢后再乘 distance²。
-        /// 初采样与候选重建都丢弃不可表示的密度，避免 Inf 进入 MIS。
+        /// 初采样丢弃不可表示的密度，避免 Inf 进入 MIS。
         const float scaled_distance = (distance * sqrt(select_pdf)) / sqrt(area);
         const float pdf = scaled_distance * (scaled_distance / light_cos);
         return isfinite(pdf) ? pdf : 0.0f;
@@ -273,25 +226,6 @@ struct RtDirectLighting
     static bool analytic_nee_enabled()
     {
         return push_const.analytic_nee_enabled != 0 && analytic_light_count() > 0;
-    }
-
-    static uint current_light_class_mask()
-    {
-        // class mask 是统一 light strategy 的最小签名。它不表示某个候选实际来自哪些 class，
-        // 而是生成该候选时 proposal PDF 中包含的 class 集合。
-        uint mask = light_class_mask_hdri();
-        if (analytic_nee_enabled())
-        {
-            mask |= light_class_mask_analytic();
-        }
-        return mask;
-    }
-
-    static bool sample_key_matches_current_class_mask(const RtLightSampleKey key)
-    {
-        // ReSTIR 复用的 sample key 必须和当前 light class 开关一致，否则 weight_sum 中隐含的
-        // proposal PDF 与当前 target 不是同一个采样策略，会产生系统性偏色。
-        return key.valid && key.class_mask == current_light_class_mask();
     }
 
     static float analytic_sphere_radius()
@@ -319,8 +253,7 @@ struct RtDirectLighting
         const float3 center,
         const float3 radiance,
         const float select_pdf,
-        const uint kind,
-        const uint light_index
+        const uint kind
     )
     {
         RtLightCandidate candidate = RtLightCandidate::empty();
@@ -375,7 +308,6 @@ struct RtDirectLighting
         candidate.direction = light_dir;
         candidate.distance = distance;
         candidate.radiance = radiance;
-        candidate.light_cos = dot(sample_normal, -light_dir);
         candidate.solid_angle_pdf = pdf;
 
         candidate.shadow_ray = make_visibility_ray(surface, light_dir, distance, true);
@@ -383,12 +315,6 @@ struct RtDirectLighting
         {
             return RtLightCandidate::empty();
         }
-        candidate.sample_key.kind = kind;
-        candidate.sample_key.light_index = light_index;
-        candidate.sample_key.class_mask = current_light_class_mask();
-        candidate.sample_key.sample = float4(sample_normal, 0.0f);
-        candidate.sample_key.valid = true;
-
         candidate.valid = true;
         return candidate;
     }
@@ -422,8 +348,7 @@ struct RtDirectLighting
         inout RtTracePayload payload,
         const RtSurfaceHit surface,
         const engine::light::SpotLight spot,
-        const float select_pdf,
-        const uint light_index
+        const float select_pdf
     )
     {
         RtLightCandidate candidate = sample_sphere_emitter_candidate(
@@ -432,8 +357,7 @@ struct RtDirectLighting
             spot.pos,
             spot.color,
             select_pdf,
-            RtLightCandidate::kind_analytic_spot(),
-            light_index
+            RtLightCandidate::kind_analytic_spot()
         );
         if (!candidate.valid)
         {
@@ -450,12 +374,11 @@ struct RtDirectLighting
         return candidate;
     }
 
-    /// 新采样与 key 重建共用同一矩形几何、单面域、条件 PDF 与 visibility 契约。
+    /// 矩形光源采样使用同一矩形几何、单面域、条件 PDF 与 visibility 契约。
     static RtLightCandidate make_area_candidate(
         const RtSurfaceHit surface,
         const engine::light::AreaLight area_light,
         const float select_pdf,
-        const uint light_index,
         const float2 uv
     )
     {
@@ -508,7 +431,6 @@ struct RtDirectLighting
         candidate.direction = light_dir;
         candidate.distance = distance;
         candidate.radiance = area_light.radiance;
-        candidate.light_cos = light_cos;
         // area light 是单面 emitter。这里把面积均匀采样转换到 solid-angle PDF，
         // 与 HDRI / BRDF PDF 处在同一度量后再进入统一候选系统。
         candidate.solid_angle_pdf = pdf;
@@ -518,12 +440,6 @@ struct RtDirectLighting
         {
             return RtLightCandidate::empty();
         }
-        candidate.sample_key.kind = RtLightCandidate::kind_analytic_area();
-        candidate.sample_key.light_index = light_index;
-        candidate.sample_key.class_mask = current_light_class_mask();
-        candidate.sample_key.sample = float4(uv.x, uv.y, 0.0f, 0.0f);
-        candidate.sample_key.valid = true;
-
         candidate.valid = true;
         return candidate;
     }
@@ -532,13 +448,12 @@ struct RtDirectLighting
         inout RtTracePayload payload,
         const RtSurfaceHit surface,
         const engine::light::AreaLight area_light,
-        const float select_pdf,
-        const uint light_index
+        const float select_pdf
     )
     {
         const float u = Random::rnd(payload.random_seed) * 2.0f - 1.0f;
         const float v = Random::rnd(payload.random_seed) * 2.0f - 1.0f;
-        return make_area_candidate(surface, area_light, select_pdf, light_index, float2(u, v));
+        return make_area_candidate(surface, area_light, select_pdf, float2(u, v));
     }
 
     static RtLightCandidate sample_analytic_candidate(
@@ -565,8 +480,7 @@ struct RtDirectLighting
                 point_light.pos,
                 point_light.color,
                 select_pdf,
-                RtLightCandidate::kind_analytic_point(),
-                selected
+                RtLightCandidate::kind_analytic_point()
             );
         }
 
@@ -574,207 +488,17 @@ struct RtDirectLighting
         if (spot_index < engine::binding::gpu_scene.spot_light_count)
         {
             const engine::light::SpotLight spot_light = engine::binding::gpu_scene.spot_lights[spot_index];
-            return sample_spot_candidate(payload, surface, spot_light, select_pdf, spot_index);
+            return sample_spot_candidate(payload, surface, spot_light, select_pdf);
         }
 
         const uint area_index = spot_index - engine::binding::gpu_scene.spot_light_count;
         if (area_index < engine::binding::gpu_scene.area_light_count)
         {
             const engine::light::AreaLight area_light = engine::binding::gpu_scene.area_lights[area_index];
-            return sample_area_candidate(payload, surface, area_light, select_pdf, area_index);
+            return sample_area_candidate(payload, surface, area_light, select_pdf);
         }
 
         return candidate;
-    }
-
-    static RtLightCandidate reconstruct_hdri_candidate(const RtLightSampleKey key, const RtSurfaceHit surface)
-    {
-        // HDRI key 保存的是单位方向。重建时重新查询当前 EnvMap PDF 与 sky radiance，
-        // 因此 sky distribution version 不匹配的 reservoir 会在 ReSTIR 层先被拒绝。
-        RtLightCandidate candidate = RtLightCandidate::empty();
-        if (!sample_key_matches_current_class_mask(key) || key.kind != RtLightCandidate::kind_hdri())
-        {
-            return candidate;
-        }
-
-        const float dir_len2 = dot(key.sample.xyz, key.sample.xyz);
-        if (dir_len2 <= 1e-6f)
-        {
-            return candidate;
-        }
-        const float3 light_dir = normalize(key.sample.xyz);
-        const float solid_angle_pdf = EnvMap::pdf(light_dir) * unified_light_class_pdf();
-        if (solid_angle_pdf <= 0.0f || dot(surface.forward_normal, light_dir) <= 0.0f)
-        {
-            return candidate;
-        }
-
-        candidate.kind = RtLightCandidate::kind_hdri();
-        candidate.direction = light_dir;
-        candidate.distance = RT_ENVIRONMENT_T_MAX;
-        candidate.solid_angle_pdf = solid_angle_pdf;
-        candidate.shadow_ray = make_visibility_ray(surface, light_dir, candidate.distance, false);
-        const float2 env_uv = EnvMap::dir_to_uv(light_dir);
-        candidate.radiance = BindlessSrv::sample_level(engine::binding::gpu_scene.sky, env_uv, engine::binding::gpu_scene.sky_sampler_type, 0.0f).xyz *
-            push_const.sky_brightness;
-        candidate.sample_key = key;
-        candidate.valid = true;
-        return candidate;
-    }
-
-    static RtLightCandidate reconstruct_sphere_emitter_candidate(
-        const RtLightSampleKey key,
-        const RtSurfaceHit surface,
-        const float3 center,
-        const float3 radiance,
-        const float select_pdf,
-        const uint kind
-    )
-    {
-        /// key 是球面法线；球外视点只允许朝向自己的可见半球，不用随距离放大的命中容差。
-        RtLightCandidate candidate = RtLightCandidate::empty();
-        const float radius = analytic_sphere_radius();
-        const float sample_normal_len2 = dot(key.sample.xyz, key.sample.xyz);
-        if (!isfinite(select_pdf) || !isfinite(sample_normal_len2) || select_pdf <= 0.0f || sample_normal_len2 <= 1e-6f)
-        {
-            return candidate;
-        }
-        const float3 sample_normal = key.sample.xyz * rsqrt(sample_normal_len2);
-
-        const float3 to_center = center - surface.position;
-        const float center_distance = length(to_center);
-        if (!isfinite(center_distance) || center_distance <= radius + RT_DISTANCE_GUARD)
-        {
-            return candidate;
-        }
-        const float2 cone = sphere_cone_parameters(center_distance);
-        const float solid_angle = 2.0f * M_PI * cone.y;
-        const float pdf = select_pdf / solid_angle * unified_light_class_pdf();
-        if (!isfinite(pdf) || pdf <= 0.0f)
-        {
-            return candidate;
-        }
-
-        const float3 to_light = to_center + radius * sample_normal;
-        const float distance = length(to_light);
-        if (distance <= RT_DISTANCE_GUARD)
-        {
-            return candidate;
-        }
-        const float3 light_dir = to_light / distance;
-
-        if (dot(sample_normal, -light_dir) <= 0.0f || dot(surface.forward_normal, light_dir) <= 0.0f)
-        {
-            return candidate;
-        }
-
-        candidate.kind = kind;
-        candidate.direction = light_dir;
-        candidate.distance = distance;
-        candidate.radiance = radiance;
-        candidate.light_cos = dot(sample_normal, -light_dir);
-        candidate.solid_angle_pdf = pdf;
-        candidate.shadow_ray = make_visibility_ray(surface, light_dir, distance, true);
-        if (candidate.shadow_ray.TMax <= candidate.shadow_ray.TMin)
-        {
-            return RtLightCandidate::empty();
-        }
-        candidate.sample_key = key;
-        candidate.valid = true;
-        return candidate;
-    }
-
-    static RtLightCandidate reconstruct_point_candidate(const RtLightSampleKey key, const RtSurfaceHit surface)
-    {
-        if (key.light_index >= engine::binding::gpu_scene.point_light_count)
-        {
-            return RtLightCandidate::empty();
-        }
-        const float select_pdf = 1.0f / (float)analytic_light_count();
-        const engine::light::PointLight point_light = engine::binding::gpu_scene.point_lights[key.light_index];
-        return reconstruct_sphere_emitter_candidate(
-            key,
-            surface,
-            point_light.pos,
-            point_light.color,
-            select_pdf,
-            RtLightCandidate::kind_analytic_point()
-        );
-    }
-
-    static RtLightCandidate reconstruct_spot_candidate(const RtLightSampleKey key, const RtSurfaceHit surface)
-    {
-        if (key.light_index >= engine::binding::gpu_scene.spot_light_count)
-        {
-            return RtLightCandidate::empty();
-        }
-        const float select_pdf = 1.0f / (float)analytic_light_count();
-        const engine::light::SpotLight spot_light = engine::binding::gpu_scene.spot_lights[key.light_index];
-        RtLightCandidate candidate = reconstruct_sphere_emitter_candidate(
-            key,
-            surface,
-            spot_light.pos,
-            spot_light.color,
-            select_pdf,
-            RtLightCandidate::kind_analytic_spot()
-        );
-        if (!candidate.valid)
-        {
-            return candidate;
-        }
-        const float falloff = spot_cone_falloff(spot_light, -candidate.direction);
-        if (falloff <= 0.0f)
-        {
-            return RtLightCandidate::empty();
-        }
-        candidate.radiance *= falloff;
-        return candidate;
-    }
-
-    static RtLightCandidate reconstruct_area_candidate(const RtLightSampleKey key, const RtSurfaceHit surface)
-    {
-        // area key 保存矩形局部参数，而不是世界坐标。light transform/radiance 的语义变化由
-        // analytic_light_version 拒绝，版本匹配时才按当前 buffer 重建位置、法线、PDF 与 visibility ray。
-        RtLightCandidate candidate = RtLightCandidate::empty();
-        if (key.light_index >= engine::binding::gpu_scene.area_light_count)
-        {
-            return candidate;
-        }
-        const engine::light::AreaLight area_light = engine::binding::gpu_scene.area_lights[key.light_index];
-        const float select_pdf = 1.0f / (float)analytic_light_count();
-        candidate = make_area_candidate(surface, area_light, select_pdf, key.light_index, key.sample.xy);
-        return apply_light_class_pdf(candidate, unified_light_class_pdf());
-    }
-
-    static RtLightCandidate reconstruct_candidate_from_key(const RtLightSampleKey key, const RtSurfaceHit surface)
-    {
-        // 所有 ReSTIR history 都经过这个入口重建候选。它只接受 light-side key，不接受旧方向、
-        // 旧距离或旧 visibility，确保 temporal/spatial reuse 始终对当前 surface 重新连边。
-        if (!sample_key_matches_current_class_mask(key))
-        {
-            return RtLightCandidate::empty();
-        }
-        if (key.kind == RtLightCandidate::kind_hdri())
-        {
-            return reconstruct_hdri_candidate(key, surface);
-        }
-        if (!analytic_nee_enabled())
-        {
-            return RtLightCandidate::empty();
-        }
-        if (key.kind == RtLightCandidate::kind_analytic_point())
-        {
-            return reconstruct_point_candidate(key, surface);
-        }
-        if (key.kind == RtLightCandidate::kind_analytic_spot())
-        {
-            return reconstruct_spot_candidate(key, surface);
-        }
-        if (key.kind == RtLightCandidate::kind_analytic_area())
-        {
-            return reconstruct_area_candidate(key, surface);
-        }
-        return RtLightCandidate::empty();
     }
 
     static RtLightCandidate apply_light_class_pdf(
@@ -789,10 +513,9 @@ struct RtDirectLighting
 
         RtLightCandidate weighted_candidate = candidate;
         // 统一候选系统先抽 light class，再由各 class 内部采样具体 light。
-        // 因此对外参与 shade/MIS/reservoir 的 PDF 必须是联合概率：
+        // 因此对外参与 shade/MIS 的 PDF 必须是联合概率：
         // P(class) * P(sample | class)，避免统一 NEE 变亮或 BRDF 竞争 PDF 不匹配。
         weighted_candidate.solid_angle_pdf *= class_pdf;
-        weighted_candidate.sample_key.class_mask = current_light_class_mask();
         return weighted_candidate;
     }
 
@@ -834,99 +557,6 @@ struct RtDirectLighting
         return !is_occluded(tlas, candidate.shadow_ray);
     }
 
-    static float reservoir_rgb_importance(const float3 value)
-    {
-        // ReSTIR 的 target 只要求是与最终贡献同源的非负标量，不要求使用视觉亮度。
-        // 使用 RGB 最大通道可以让饱和红/绿/蓝光源按真实最强通道参与竞争，避免 luminance
-        // 权重低估蓝光或窄谱彩色光后在 final RGB 输出中形成高能彩色离群点。
-        return max(value.x, max(value.y, value.z));
-    }
-
-    /// 评估 reservoir target 对应的未归一化直接光。
-    ///
-    /// ReSTIR 的 target 使用 light-side radiance、BRDF*cos 和 MIS，但不除以 proposal PDF；
-    /// reservoir 的最终权重负责恢复 `1 / pdf`。这样 InitialOnly 下的单样本结果与旧 NEE 一致，
-    /// temporal / spatial reuse 也能在当前 surface 上重新计算 target。
-    static RtDirectLightingSample eval_candidate_target_contribution(
-        const RtLightCandidate candidate,
-        const RtSurfaceHit surface,
-        const float3 view_dir
-    )
-    {
-        RtDirectLightingSample result = RtDirectLightingSample::empty();
-        if (!candidate.valid || !isfinite(candidate.solid_angle_pdf) || candidate.solid_angle_pdf <= 0.0f)
-        {
-            return result;
-        }
-
-        const float ndotl = dot(surface.forward_normal, candidate.direction);
-        if (ndotl <= 0.0f)
-        {
-            return result;
-        }
-
-        const float3 brdf_cos = RtMaterialSampler::eval_brdf(surface, view_dir, candidate.direction);
-        float mis_weight = 1.0f;
-        if (!RtLightCandidate::is_analytic_kind(candidate.kind))
-        {
-            const float brdf_pdf = RtMaterialSampler::eval_brdf_pdf(surface, view_dir, candidate.direction);
-            mis_weight = Mis::power_heuristic(candidate.solid_angle_pdf, brdf_pdf);
-        }
-
-        result.contribution = candidate.radiance * brdf_cos * mis_weight;
-        if (!all(isfinite(result.contribution)) || any(result.contribution < float3(0.0f)))
-        {
-            return RtDirectLightingSample::empty();
-        }
-        result.light_kind = candidate.kind;
-        result.valid = true;
-        return result;
-    }
-
-    static float candidate_target(
-        const RtLightCandidate candidate,
-        const RtSurfaceHit surface,
-        const float3 view_dir
-    )
-    {
-        // target 是 reservoir 竞争用的非负标量，不包含 proposal PDF。
-        // PDF 只在 weight_sum / final shade weight 中恢复，避免重复除以 PDF。
-        const RtDirectLightingSample sample = eval_candidate_target_contribution(candidate, surface, view_dir);
-        if (!sample.valid)
-        {
-            return 0.0f;
-        }
-        return max(reservoir_rgb_importance(sample.contribution), 0.0f);
-    }
-
-    static RtDirectLightingSample shade_reservoir_candidate(
-        const RtLightCandidate candidate,
-        const RtSurfaceHit surface,
-        const float3 view_dir,
-        const float reservoir_weight
-    )
-    {
-        /// reservoir_weight 是 ReSTIR phase 写出的 finalized inverse PDF。
-        /// 一次 BRDF/MIS 求值同时提供当前 target 判零和 RGB，不在 final 调用方重复计算。
-        if (!isfinite(reservoir_weight) || reservoir_weight <= 0.0f)
-        {
-            return RtDirectLightingSample::empty();
-        }
-        const RtDirectLightingSample sample = eval_candidate_target_contribution(candidate, surface, view_dir);
-        if (!sample.valid || reservoir_rgb_importance(sample.contribution) <= 0.0f)
-        {
-            return RtDirectLightingSample::empty();
-        }
-
-        /// 判零使用未加权贡献；正贡献乘极小权重后下溢为零时，仍保留有效样本语义。
-        RtDirectLightingSample weighted_sample = sample;
-        weighted_sample.contribution *= reservoir_weight;
-        if (!all(isfinite(weighted_sample.contribution)))
-        {
-            return RtDirectLightingSample::empty();
-        }
-        return weighted_sample;
-    }
     /// 将一个已通过 visibility 的 light candidate 评估为当前 path 的直接光贡献。
     ///
     /// 所有非法候选、零 PDF 和背面光照都返回空贡献，避免 NaN 污染路径累积。

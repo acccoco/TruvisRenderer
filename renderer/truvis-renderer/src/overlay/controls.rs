@@ -1,6 +1,6 @@
 use renderer_dlss::{DlssOptions, DlssSrMode};
 use renderer_subsystems::offline::OfflineRenderSettings;
-use renderer_subsystems::realtime::{RealtimeRenderSettings, RtRestirDiMode, RtSharcMode};
+use renderer_subsystems::realtime::{RealtimeRenderSettings, RtSharcMode};
 use renderer_subsystems::shared::{
     ColorGradingSettings, ExposureMode, MeteringMode, PathTracingCommonSettings, PathTracingDebugChannel, RenderMode,
     SdrPostProcessSettings, SkySamplingMode, ToneMappingMode,
@@ -78,11 +78,10 @@ impl RenderControlsOverlay {
     ) {
         let realtime_mode = render_mode == RenderMode::Realtime;
         ui.disabled(!realtime_mode, || {
-            Self::build_restir_section(ui, &mut settings.restir_di_mode);
             Self::build_sharc_section(ui, &mut settings.sharc_mode, &mut settings.sharc_scene_scale);
         });
         if !realtime_mode {
-            ui.text_disabled("ReSTIR DI and SHARC are realtime only");
+            ui.text_disabled("SHARC is realtime only");
         }
     }
 
@@ -130,18 +129,6 @@ impl RenderControlsOverlay {
         }
         // scene scale 控制 voxel 物理尺寸；subsystem 在下一次维护前使旧语义缓存失效。
         ui.slider_config("SHARC scene scale", 1.0_f32, 500.0_f32).display_format("%.1f").build(sharc_scene_scale);
-    }
-
-    pub(super) fn build_restir_section(ui: &imgui::Ui, restir_di_mode: &mut RtRestirDiMode) {
-        if let Some(_combo) = ui.begin_combo("ReSTIR DI", restir_di_mode.label()) {
-            for mode in RtRestirDiMode::ALL {
-                if ui.selectable_config(mode.label()).selected(*restir_di_mode == mode).build() {
-                    // UI 只更新 realtime 渲染模式；跨 mode 的 history 切断由 RenderGraph 构图时
-                    // 比较上一帧 mode 完成，避免控件层直接持有 temporal resource 状态。
-                    *restir_di_mode = mode;
-                }
-            }
-        }
     }
 
     pub(super) fn build_post_process_section(ui: &imgui::Ui, post_process: &mut SdrPostProcessSettings) {

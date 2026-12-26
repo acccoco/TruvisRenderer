@@ -1,4 +1,4 @@
-//! 实时光追的 push descriptor、逐帧 surface set 与持久 SHARC set 布局。
+//! 实时光追的逐帧 push descriptor 与持久 SHARC regular set 布局。
 
 use ash::vk;
 
@@ -77,146 +77,10 @@ pub(super) struct RealtimeRtDescriptorBinding
     #[count = 1]
     _dlss_rr_specular_hit_distance: (),
 
-    /// ReSTIR DI initial reservoir。
-    #[binding = 10]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_initial_a: (),
-    #[binding = 11]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_initial_b: (),
-    #[binding = 12]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_initial_c: (),
-    #[binding = 13]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_initial_d: (),
-
-    /// ReSTIR DI temporal reservoir。
-    #[binding = 14]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_temporal_a: (),
-    #[binding = 15]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_temporal_b: (),
-    #[binding = 16]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_temporal_c: (),
-    #[binding = 17]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_temporal_d: (),
-
-    /// ReSTIR DI final reservoir。它只服务当前帧 spatial/final shade，不作为下一帧 temporal history。
-    #[binding = 18]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_final_a: (),
-    #[binding = 19]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_final_b: (),
-    #[binding = 20]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_final_c: (),
-    #[binding = 21]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_final_d: (),
-
-    /// Previous frame ReSTIR DI temporal history reservoir。
-    ///
-    /// 绑定顺序必须与 shader API 保持一致；Rust 侧故意绑定上一帧 temporal reservoir，
-    /// 避免 spatial final 的邻域样本跨帧反馈到 temporal reuse。
-    #[binding = 22]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_history_a: (),
-    #[binding = 23]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_history_b: (),
-    #[binding = 24]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_history_c: (),
-    #[binding = 25]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_history_d: (),
-}
-
-/// Surface key 单独使用 FIF regular set，保留完整几何法线且不增加 push descriptor 数量。
-#[derive(DescriptorBinding)]
-pub(super) struct RestirSurfaceDescriptorBinding
-{
-    #[binding = 0]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_surface_a: (),
-    #[binding = 1]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_surface_b: (),
-    #[binding = 2]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_surface_c: (),
-    #[binding = 3]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_surface_d: (),
-    #[binding = 4]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_history_surface_a: (),
-    #[binding = 5]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_history_surface_b: (),
-    #[binding = 6]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_history_surface_c: (),
-    #[binding = 7]
-    #[descriptor_type = "STORAGE_IMAGE"]
-    #[stage = "RAYGEN_KHR"]
-    #[count = 1]
-    _restir_history_surface_d: (),
 }
 
 /// SHARC 世界空间缓存 buffer 的独立 regular descriptor set。
-/// 持久 buffer 与按 FIF 更新的 surface descriptor 分别管理；即使 Off 也绑定静态引用资源。
+/// 即使 SHARC Off 也绑定这些静态引用资源。
 #[derive(DescriptorBinding)]
 pub(super) struct SharcDescriptorBinding
 {

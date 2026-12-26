@@ -33,12 +33,6 @@ pub enum PathTracingDebugChannel {
     DeltaMask,
     /// 显示 DLSS RR 使用的反射 hit distance，sentinel 用独立颜色显示。
     SpecularHitDistance,
-    /// 显示 ReSTIR DI initial reservoir 的权重强度。
-    RestirInitialWeight,
-    /// 显示 ReSTIR DI temporal reservoir 是否有效及 history age。
-    RestirTemporalValid,
-    /// 显示 ReSTIR DI final shade contribution。
-    RestirFinalContribution,
     /// 显示 SHARC hash grid 在 primary hit 处的 voxel 着色，用于观察 grid 结构与 scene scale。
     SharcHashGrid,
     /// 显示本帧维护后的 SHARC reflected radiance；Off、无表面命中和冷缓存返回黑色。
@@ -59,12 +53,11 @@ impl PathTracingDebugChannel {
                 | Self::NeeBounce0
                 | Self::NeeBounce1
                 | Self::NeeAnalytic
-                | Self::RestirFinalContribution
                 | Self::SharcCache
         )
     }
 
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 17] = [
         Self::Final,
         Self::ForwardNormal,
         Self::GameWorldNormal,
@@ -79,9 +72,6 @@ impl PathTracingDebugChannel {
         Self::MaterialType,
         Self::DeltaMask,
         Self::SpecularHitDistance,
-        Self::RestirInitialWeight,
-        Self::RestirTemporalValid,
-        Self::RestirFinalContribution,
         Self::SharcHashGrid,
         Self::SharcCache,
         Self::SharcQueryDepth,
@@ -103,9 +93,6 @@ impl PathTracingDebugChannel {
             Self::MaterialType => "material type",
             Self::DeltaMask => "delta mask",
             Self::SpecularHitDistance => "specular hit distance",
-            Self::RestirInitialWeight => "ReSTIR initial weight",
-            Self::RestirTemporalValid => "ReSTIR temporal valid",
-            Self::RestirFinalContribution => "ReSTIR final contribution",
             Self::SharcHashGrid => "SHARC hash grid",
             Self::SharcCache => "SHARC cache radiance",
             Self::SharcQueryDepth => "SHARC query depth",
@@ -128,9 +115,6 @@ impl PathTracingDebugChannel {
             Self::MaterialType => 16,
             Self::DeltaMask => 17,
             Self::SpecularHitDistance => 18,
-            Self::RestirInitialWeight => 13,
-            Self::RestirTemporalValid => 14,
-            Self::RestirFinalContribution => 15,
             Self::SharcHashGrid => 19,
             Self::SharcCache => 20,
             Self::SharcQueryDepth => 21,

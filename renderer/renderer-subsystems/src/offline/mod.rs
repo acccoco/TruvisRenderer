@@ -32,7 +32,7 @@ const OFFLINE_DEBUG_IMAGE_OPTIONS: [DebugImageOption; 3] = [
 /// 离线 ground truth 渲染子系统。
 ///
 /// 它和实时 `RealtimeRenderSubsystem` 并列存在：资源、sample count 与 present input 都由本类型维护；
-/// shader 侧只复用 path tracing 的 NEE/MIS helper，不绑定 DLSS 或 ReSTIR 资源。
+/// shader 侧只复用 path tracing 的 NEE/MIS helper，不绑定 DLSS 或实时 RT 专属资源。
 #[derive(Default)]
 pub struct OfflineRenderSubsystem {
     resources: Option<OfflineRenderResources>,
@@ -42,7 +42,7 @@ pub struct OfflineRenderSubsystem {
 
 /// 离线渲染子系统自有设置。
 ///
-/// 这些参数只影响离线 path tracing、累计和显示映射，不写入 runtime-owned DLSS / ReSTIR state。
+/// 这些参数只影响离线 path tracing、累计和显示映射，不写入 runtime-owned DLSS / SHARC state。
 #[derive(Clone, Copy)]
 pub struct OfflineRenderSettings {
     pub ray_dispatch_count: u32,
@@ -62,14 +62,11 @@ impl OfflineRenderSettings {
     pub const MIN_RAY_DISPATCH_COUNT: u32 = 1;
     pub const MAX_RAY_DISPATCH_COUNT: u32 = 8;
 
-    /// 离线不维护 realtime 的 reservoir、specular hit distance 或 SHARC cache。
+    /// 离线不维护 realtime 的 specular hit distance 或 SHARC cache。
     pub fn supports_debug_channel(channel: PathTracingDebugChannel) -> bool {
         !matches!(
             channel,
-            PathTracingDebugChannel::RestirInitialWeight
-                | PathTracingDebugChannel::RestirTemporalValid
-                | PathTracingDebugChannel::RestirFinalContribution
-                | PathTracingDebugChannel::SpecularHitDistance
+            PathTracingDebugChannel::SpecularHitDistance
                 | PathTracingDebugChannel::SharcHashGrid
                 | PathTracingDebugChannel::SharcCache
                 | PathTracingDebugChannel::SharcQueryDepth

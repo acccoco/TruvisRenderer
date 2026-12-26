@@ -10,7 +10,7 @@ realtime/offline 渲染子系统。它依赖 engine 与公共 Renderer capabilit
 - [`renderer-dlss::Dlss`](../renderer-dlss/README.md)：持有 DLSS 配置、时域状态与专用资源。Renderer 读取启动选项、转发阶段调用并编排图与提交。
 - `ViewAccumState`：仅供 UI 的相机签名稳定 update 计数；跳过主视图提交也可递增，不代表 Offline 样本或 DLSS 历史有效。UI 在本次推进/reset 之前读取前次结果。
 - `RendererClient`：App 提供的窄生命周期接口；Renderer 只在 init/update/after_prepare/shutdown 阶段调用它。
-- `RenderControlsOverlay` 编辑渲染模式、采样、天空、色调映射与调试通道。Offline 模式禁用 DLSS、ReSTIR 和 SHARC。配置归一化由 Renderer 在 update 执行，与控件是否可见无关。
+- `RenderControlsOverlay` 编辑渲染模式、采样、天空、色调映射与调试通道。Offline 模式禁用 DLSS 和 SHARC。配置归一化由 Renderer 在 update 执行，与控件是否可见无关。
 - `TruvisOverlayUi`：组合 `renderer-imgui` 的诊断控件与 [overlay/controls.rs](src/overlay/controls.rs) 的设置控件，提供 Render、Sky、Post、Picking、Debug 五个固定 tab 和常驻 FPS HUD。
 - `ViewportOverlaySubsystem`：统一持有灯光、transform gizmo 和坐标 gizmo 的唯一 pipeline、每 FIF vertex buffer 与最终顶点数组；`SelectionOutlineSubsystem` 独立持有网格描边资源。
 - `LightOverlay`：CPU 图标投影、稳定排序、矩形命中及选中灯光辅助线段快照。
@@ -47,7 +47,7 @@ compute 与 present graph 分别在局部作用域完成录制；compute 的资�
 Loop 用同一结果确认 Runtime instance 历史，避免 prepare 或仅 present 推进运动历史。
 DLSS pass 只允许 evaluate 成功后继续录制；失败中止整个 graph，不消费失效输出或提交部分命令。
 submit 返回后将本帧交回 `Dlss` 并消费唯一 reset pending，未调度 DLSS 则不消费；
-失败 render 不确认历史。普通 transform 不请求 DLSS reset，ReSTIR 保留独立场景版本和 reset。
+失败 render 不确认历史。普通 transform 不请求 DLSS reset；SHARC 使用自己的采样配置签名。
 含有 DLSS pass 的 graph 在开始录制前登记待释放 feature，
 无 TLAS 的清屏与 Offline 不登记。记录表示可能存在 SDK 资源，并不证明 evaluate/submit 成功。
 feature 释放失败只保存归属，原始错误向上传播，后续调用不自动重试 free，也不继续配置或录制。

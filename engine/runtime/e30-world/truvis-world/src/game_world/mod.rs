@@ -34,7 +34,7 @@ pub struct GameWorld {
     all_spot_lights: SlotMap<LightHandle, gpu::engine::light::SpotLight>,
     /// live area light 存储；矩形单面发光的采样语义由 realtime RT shader 解释。
     all_area_lights: SlotMap<LightHandle, gpu::engine::light::AreaLight>,
-    /// point/spot/area light 语义变化版本，用于渲染端拒绝不匹配的 ReSTIR history。
+    /// point/spot/area light 语义变化版本，用于渲染端判断历史是否仍然有效。
     light_revision: u32,
 }
 

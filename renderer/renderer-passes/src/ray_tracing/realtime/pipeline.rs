@@ -16,14 +16,13 @@ use truvis_gfx::{
     resources::{lifecycle::DestroyReason, special_buffers::sbt_buffer::GfxSBTBuffer},
     utilities::descriptor_cursor::GfxDescriptorCursor,
 };
-use truvis_render_foundation::frame_label::FrameLabel;
 use truvis_render_runtime::bindings::global_descriptor_sets::GlobalDescriptorSets;
 use truvis_renderer_shader_binding::gpu;
 use truvis_shader_manifest::ShaderArtifactPath;
 
 use super::{
     RealtimeRtPass,
-    descriptors::{RealtimeRtDescriptorBinding, RestirSurfaceDescriptorBinding, SharcDescriptorBinding},
+    descriptors::{RealtimeRtDescriptorBinding, SharcDescriptorBinding},
 };
 use crate::ray_tracing::pipeline::GfxRtPipeline;
 
@@ -147,8 +146,8 @@ impl RealtimeRtPass
             }
             .limits
             .max_bound_descriptor_sets >
-                gpu::renderer::render_passes::realtime_rt::SURFACE_SET_NUM,
-            "Realtime RT requires global, RT, SHARC and surface descriptor sets"
+                gpu::renderer::render_passes::realtime_rt::SHARC_SET_NUM,
+            "Realtime RT requires global, RT and SHARC descriptor sets"
         );
         let mut shader_module_cache = GfxShaderModuleCache::new();
         let mut rt_pipeline = GfxRtPipeline {
@@ -160,9 +159,6 @@ impl RealtimeRtPass
         let sharc_descriptor_set_layout;
         let sharc_descriptor_pool;
         let sharc_descriptor_set;
-        let surface_descriptor_set_layout;
-        let surface_descriptor_pool;
-        let surface_descriptor_sets;
         let stage_infos = SHADER_STAGES
             .values()
             .map(|stage| {
@@ -208,18 +204,11 @@ impl RealtimeRtPass
             "sharc-descriptor-set-layout",
         );
 
-        surface_descriptor_set_layout = GfxDescriptorSetLayout::<RestirSurfaceDescriptorBinding>::new(
-            device_ctx,
-            vk::DescriptorSetLayoutCreateFlags::empty(),
-            "restir-surface-descriptor-set-layout",
-        );
-
         rt_pipeline.pipeline_layout = {
-            // set 顺序与 shader ABI 一致：global、RT push、SHARC regular、surface regular。
+            // set 顺序与 shader ABI 一致：global、RT push、SHARC regular。
             let mut descriptor_set_layouts = render_descriptor_sets.global_set_layouts();
             descriptor_set_layouts.push(rt_descriptor_set_layout.handle());
             descriptor_set_layouts.push(sharc_descriptor_set_layout.handle());
-            descriptor_set_layouts.push(surface_descriptor_set_layout.handle());
             let pipeline_layout_ci = vk::PipelineLayoutCreateInfo::default()
                 .set_layouts(&descriptor_set_layouts)
                 .push_constant_ranges(std::slice::from_ref(&push_constant_range));
@@ -267,27 +256,6 @@ impl RealtimeRtPass
             &[],
             "simple-rt-sbt",
         );
-
-        surface_descriptor_pool = GfxDescriptorPool::new(
-            device_ctx,
-            Rc::new(GfxDescriptorPoolCreateInfo::new(
-                vk::DescriptorPoolCreateFlags::empty(),
-                FrameLabel::COUNT as u32,
-                vec![vk::DescriptorPoolSize {
-                    ty: vk::DescriptorType::STORAGE_IMAGE,
-                    descriptor_count: 8 * FrameLabel::COUNT as u32,
-                }],
-            )),
-            "restir-surface-descriptor-pool",
-        );
-        surface_descriptor_sets = std::array::from_fn(|slot| {
-            GfxDescriptorSet::<RestirSurfaceDescriptorBinding>::new(
-                device_ctx,
-                &surface_descriptor_pool,
-                &surface_descriptor_set_layout,
-                format!("restir-surface-descriptor-set-{slot}"),
-            )
-        });
 
         // SHARC regular descriptor set：分配一次并写入持久 buffer，之后每帧只 bind 不再更新。
         // SHARC buffer 由 Renderer 层 SharcTargets 拥有，不随帧/resize 变化，所以这种「一次写入」是安全的。
@@ -349,9 +317,6 @@ impl RealtimeRtPass
             sharc_descriptor_pool: sharc_descriptor_pool,
             sharc_descriptor_set: sharc_descriptor_set,
             sharc_cache_buffers: [sharc_hash_entries, sharc_accumulation, sharc_resolved],
-            surface_descriptor_set_layout: surface_descriptor_set_layout,
-            surface_descriptor_pool: surface_descriptor_pool,
-            surface_descriptor_sets: surface_descriptor_sets,
         }
     }
 
@@ -365,15 +330,9 @@ impl RealtimeRtPass
             sharc_descriptor_pool,
             sharc_descriptor_set: _sharc_descriptor_set,
             sharc_cache_buffers: _,
-            surface_descriptor_set_layout,
-            surface_descriptor_pool,
-            surface_descriptor_sets: _surface_descriptor_sets,
         } = self;
         pipeline.destroy(device_ctx);
         _rt_descriptor_set_layout.destroy(device_ctx);
-        // descriptor set 跟随 pool 释放；显式释放 pool 与 layout。
-        surface_descriptor_pool.destroy(device_ctx);
-        surface_descriptor_set_layout.destroy(device_ctx);
         sharc_descriptor_pool.destroy(device_ctx);
         sharc_descriptor_set_layout.destroy(device_ctx);
         // SBT buffer 释放后的诊断日志即使失败，也不阻断其他 native 对象的回收。

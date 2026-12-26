@@ -1,4 +1,4 @@
-//! Realtime 渲染子系统及其专属 ReSTIR、SHARC 状态。
+//! Realtime 渲染子系统及其专属 SHARC 状态。
 
 mod gbuffer;
 mod graph;
@@ -18,13 +18,13 @@ use truvis_render_runtime::{RenderRuntimeInitCtx, RenderRuntimeResizeCtx, Render
 use crate::realtime::{
     gbuffer::GBuffer,
     resources::{
-        DlssRrInputTargets, DlssSrInputTargets, MainViewTargets, RestirDiTargets, RtWorkingTargets, SharcTargets,
+        DlssRrInputTargets, DlssSrInputTargets, MainViewTargets, RtWorkingTargets, SharcTargets,
     },
 };
 
 pub use graph::RtPresentGraphTargets;
 pub use history::RealtimeFrameCommit;
-pub use settings::{RealtimeRenderSettings, RtRestirDiMode, RtSharcMode};
+pub use settings::{RealtimeRenderSettings, RtSharcMode};
 
 #[derive(Default)]
 pub struct RealtimeRenderSubsystem
@@ -47,8 +47,6 @@ struct RealtimeRenderResources
     gbuffer: GBuffer,
     /// RT 私有工作图像。它们的格式/用途由 realtime 渲染子系统决定，因此不再放在 engine runtime state。
     rt_targets: RtWorkingTargets,
-    /// Primary ReSTIR DI reservoir 与 surface-key history。
-    restir_di_targets: RestirDiTargets,
     /// SHARC world-space radiance cache 的持久 buffer（不随 resize / FIF 轮转）。
     sharc_targets: SharcTargets,
     /// DLSS SR 需要的低分辨率 depth/motion-vector 输入。
@@ -94,14 +92,6 @@ impl RealtimeRenderResources
         let target_frame_state = *ctx.frame_state;
 
         let rt_targets = RtWorkingTargets::new(
-            ctx.resource_ctx,
-            ctx.device_ctx,
-            ctx.immediate_ctx,
-            &mut *ctx.gfx_resource_registry,
-            &target_frame_state,
-            ctx.frame_timing.frame_id(),
-        );
-        let restir_di_targets = RestirDiTargets::new(
             ctx.resource_ctx,
             ctx.device_ctx,
             ctx.immediate_ctx,
@@ -156,7 +146,6 @@ impl RealtimeRenderResources
             resolve_pass,
             gbuffer,
             rt_targets,
-            restir_di_targets,
             sharc_targets,
             dlss_sr_inputs,
             dlss_rr_inputs,
@@ -184,13 +173,6 @@ impl RealtimeRenderResources
         );
 
         self.rt_targets.destroy(
-            ctx.resource_ctx,
-            ctx.device_ctx,
-            &mut *ctx.gfx_resource_registry,
-            DestroyReason::Shutdown,
-        );
-
-        self.restir_di_targets.destroy(
             ctx.resource_ctx,
             ctx.device_ctx,
             &mut *ctx.gfx_resource_registry,
@@ -241,14 +223,6 @@ impl SubsystemLifecycle for RealtimeRenderSubsystem
             // resize ctx 已越过 GPU idle；内部/输出尺寸均以 Runtime 当前 frame state 为准。
             let target_frame_state = *ctx.frame_state;
             resources.rt_targets.rebuild(
-                ctx.resource_ctx,
-                ctx.device_ctx,
-                ctx.immediate_ctx,
-                &mut *ctx.gfx_resource_registry,
-                &target_frame_state,
-                ctx.frame_timing.frame_id(),
-            );
-            resources.restir_di_targets.rebuild(
                 ctx.resource_ctx,
                 ctx.device_ctx,
                 ctx.immediate_ctx,

@@ -11,16 +11,10 @@ TruvisRenderer 是一个基于 Rust、Vulkan 1.3 和 Slang 构建的实时渲染
 - **分层架构与渲染运行时**：采用 App → Renderer → Engine 的单向依赖，使用独立 RenderThread 和阶段化接口组织更新、场景准备、渲染与销毁；桌面编辑器和 standalone 应用共用完整的 TruvisRenderer。
 - **CPU/GPU 场景分离**：GameWorld 持有 CPU 场景权威状态，RenderWorld 维护 GPU 派生表示；资产异步加载、实例变更同步与 GPU 资源延迟回收分别管理，明确区分 CPU 加载完成与 GPU 可见状态。
 - **Vulkan RHI 与 RenderGraph**：封装 Vulkan 资源、管线和同步，支持 Bindless 与 Frames in Flight；RenderGraph 按显式 pass 顺序推导 image barrier、layout transition 和提交同步信息，并输出可检查的执行计划。
-- **实时与离线路径追踪**：统一采样 HDRI、自发光三角形与 analytic light，结合 NEE/MIS 完成多次反弹；实时路径支持 primary ReSTIR DI 时空复用与 SHARC world-space radiance cache，Offline 路径使用独立的采样序列和累计状态。
+- **实时与离线路径追踪**：统一采样 HDRI、自发光三角形与 analytic light，结合 NEE/MIS 完成多次反弹；实时路径支持 SHARC world-space radiance cache，Offline 路径使用独立的采样序列和累计状态。
 - **DLSS 与显示处理**：通过 NVIDIA Streamline 集成 DLSS Super Resolution、DLAA 与 Ray Reconstruction，维护 depth、motion vector 和材质输入；支持自动曝光、Color Grading、AgX 与 Khronos PBR Neutral 色调映射。
 - **原生视口与场景编辑**：Tauri + React 编辑器嵌入原生 Vulkan viewport，支持对象筛选与拾取、选中描边、平移 Gizmo，以及材质、灯光和 HDRI 环境编辑。
 - **Shader 与资产工具链**：提供 Slang 编译、共享 Shader ABI 与 Rust binding 生成工具链，通过 C ABI 集成 Rust/C++ 模块；`.gltf` / `.glb` 使用 Rust loader，其他模型格式通过 Assimp 导入。
-
-## 特性展示
-
-![Realtime RT 与 Offline 特性对比](./docs/imgs/TruvisFeatures.PNG)
-
-四个视图按左上、右上、左下、右下依次展示 Realtime + DLAA 基线、ReSTIR DI + SHARC、进一步叠加 DLSS Ray Reconstruction，以及 Offline 累计结果。各视图使用相同场景与相机，便于观察不同渲染路径和功能组合的差异。
 
 ## 快速开始
 
@@ -135,8 +129,8 @@ CPU 场景由 `GameWorld` 权威持有，`RenderRuntime` 在 prepare 阶段同�
 
 - 当前以 Windows x64、NVIDIA RTX 和源码构建为主要开发目标，仓库不提供预编译安装包。
 - `.gltf` / `.glb` 当前支持 material、mesh 与 instance 导入；外部 image URI 可以作为纹理路径，GLB / data URI 内嵌贴图尚未接入现有纹理身份模型。
-- ReSTIR DI 当前服务 primary direct lighting；secondary bounce 继续使用统一 NEE。
-- Offline 路径拥有独立累计状态，不复用 DLSS、ReSTIR DI、SHARC 或 realtime temporal state。
+- 实时 primary 与 secondary 路径使用统一的 NEE。
+- Offline 路径拥有独立累计状态，不复用 DLSS、SHARC 或 realtime temporal state。
 
 ## 文档导航
 

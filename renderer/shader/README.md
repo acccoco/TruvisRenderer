@@ -26,7 +26,7 @@ renderer/shader/
 - `abi/renderer/` 是 Rust / Slang 共享契约，保持 `renderer::render_passes::*` 与
   `renderer::kit::*` namespace；统一聚合入口是 `abi/renderer/mod.slangi`。
 - ImGui backend 虽然属于 Rust crate `renderer-imgui`，现有 GUI ABI 仍保持 `renderer::kit::ui_imgui`；crate 边界不决定 shader namespace。
-- `lib/renderer/` 保存依赖 Renderer ABI/resource 的 RT、ReSTIR、SHARC、GBuffer、raster 与环境贴图
+- `lib/renderer/` 保存依赖 Renderer ABI/resource 的 RT、SHARC、GBuffer、raster 与环境贴图
   算法，只在 Slang 侧共享，不生成 Rust binding。
 - `lib/sample-shader-toy/` 只对 ShaderToy 可见，不得引用 Engine 或 Renderer。
 - `entry/` 只保存最终编译入口，不作为其它 shader 的共享接口，也不生成 Rust binding。
@@ -64,7 +64,7 @@ Engine 的 `MaterialTexture` 为 48 字节（两行 float4、SRV、sampler 和 p
 每个顶点提供一份 float2 UV 和一份 float4 tangent。
 vertex SoA 的 tangent 起点按 16 字节对齐，不把紧凑 float3 当成 16 字节数据。
 `GpuScene` 为 112 字节，实例数组地址在 56，解析光版本在 76，天空分布地址在 88。
-实时与离线 RT push constants 各为 56、32 字节，解析光开关均在 16，末尾的 float2 jitter 分别在 48 和 24。
+实时与离线 RT push constants 各为 36、32 字节，解析光开关均在 16；实时不再包含采样 jitter，离线末尾的 float2 jitter 在 24。
 表面发射只在命中时累加，共享场景无需额外的发光几何采样表。
 Phong 的 push constants 为 16 字节，字段 offset 为 0/4/8/12；frame/scene root 使用全局 descriptor，
 不再传入 UBO device address。唯一顶点入口为 `raster/phong3d.vs.slang`，复用 `PhongVertex` 读取顶点 UV。

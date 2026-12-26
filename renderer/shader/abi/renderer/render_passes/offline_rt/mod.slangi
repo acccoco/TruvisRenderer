@@ -15,7 +15,7 @@ static const uint SKY_SAMPLING_MODE_IMPORTANCE = 1;
 /// 离线 RT pass-local descriptor set 编号。
 ///
 /// 离线 shader 复用 realtime RT 的 path tracing helper，但 descriptor ABI 只暴露
-/// TLAS 与单帧 HDR 输出，不绑定 GBuffer、DLSS input 或 ReSTIR reservoir。
+/// TLAS 与单帧 HDR 输出，不绑定 GBuffer 或 DLSS input。
 static const uint SET_NUM = engine::binding::GLOBAL_SETS_COUNT;
 
 #ifdef __SLANG__

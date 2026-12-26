@@ -9,17 +9,13 @@ use renderer_passes::{
         image_clear::ImageClearRgPass,
         resolve::{ResolveDebugImage, ResolveRgPass},
     },
-    ray_tracing::realtime::{RealtimeRtRgPass, RestirReservoirRgImages, RestirSurfaceKeyRgImages},
+    ray_tracing::realtime::RealtimeRtRgPass,
 };
 use truvis_render_foundation::frame_label::FrameLabel;
 use truvis_render_graph::render_graph::{RenderGraphBuilder, RgImageHandle, RgImageState};
 use truvis_renderer_shader_binding::gpu::renderer::render_passes::realtime_rt::RR_FAR_HIT_DISTANCE;
 
-use super::{
-    RealtimeFrameCommit, RealtimeRenderSubsystem,
-    gbuffer::GBuffer,
-    resources::{RestirReservoirTarget, RestirSurfaceKeyTarget},
-};
+use super::{RealtimeFrameCommit, RealtimeRenderSubsystem, gbuffer::GBuffer};
 use crate::{post_process::SdrPostProcessInput, shared::PathTracingCommonSettings};
 
 const RT_DEBUG_IMAGE_OPTIONS: [DebugImageOption; 11] = [
@@ -50,14 +46,12 @@ impl RealtimeRenderSubsystem
         ctx: &'a SubsystemRenderCtx<'a>,
         common_settings: &PathTracingCommonSettings,
         dlss: &'a DlssFrame,
-        history_reset: bool,
     ) -> (Option<SdrPostProcessInput>, RealtimeFrameCommit)
     {
         let resources = self.resources();
         let record_ctx = ctx.record_ctx;
         let frame_label = record_ctx.frame_timing.frame_label();
         let rt_targets = &resources.rt_targets;
-        let restir_di_targets = &resources.restir_di_targets;
         let sharc_targets = &resources.sharc_targets;
         let dlss_sr_inputs = &resources.dlss_sr_inputs;
         let dlss_rr_inputs = &resources.dlss_rr_inputs;
@@ -66,26 +60,12 @@ impl RealtimeRenderSubsystem
         let sky_sampling_mode = common_settings.sky_sampling_mode.shader_mode();
         let sky_brightness = ctx.render_scene.sky_brightness(frame_label);
         let analytic_nee_enabled = common_settings.analytic_nee_enabled;
-        let restir_di_mode = self.settings.restir_di_mode;
         let sharc_mode = self.settings.sharc_mode;
         let sharc_scene_scale = self.settings.sharc_scene_scale;
-        let frame_id = record_ctx.frame_timing.frame_id();
-        // 从有界 FIF slot 求前一槽，避免完整 frame_id 在取模前加法溢出。
-        let previous_frame_label = FrameLabel::from_usize((*frame_label + FrameLabel::COUNT - 1) % FrameLabel::COUNT);
-        // ReSTIR 保留自身的场景编辑与连续帧判定；DLSS reset 不再驱动 reservoir 生命周期。
-        let scene_signature = ctx.render_scene.accum_signature(frame_label);
-        let scene_versions = (scene_signature.sky_revision, scene_signature.appearance_revision);
         let has_tlas = ctx.render_scene.tlas_handle(frame_label).is_some();
-        let commit = RealtimeFrameCommit::new(
-            &self.settings,
-            common_settings,
-            scene_versions,
-            has_tlas.then_some(frame_id),
-            dlss.sampling_jitter_px(),
-        );
+        let commit = RealtimeFrameCommit::new(&self.settings, common_settings, has_tlas);
         let previous = self.last_frame.as_ref();
         let sharc_reset = commit.sharc_reset(previous);
-        let jitter_delta = commit.restir_jitter_delta(previous, history_reset);
 
         // compute graph 导入的是 renderer-owned 外部图像；RenderGraph 只接管本图内的状态转换，
         // 不拥有图像生命周期。owner 必须活到 graph 录制与提交完成之后。
@@ -182,37 +162,6 @@ impl RealtimeRenderSubsystem
             None,
         );
 
-        // 历史只读上帧 temporal，防止 spatial 的邻域结果反馈到后续帧。
-        let restir_initial =
-            restir_di_targets.initial(frame_label).import(rg_builder, "restir-di-initial", RgImageState::UNDEFINED_TOP);
-        let restir_temporal = restir_di_targets.temporal(frame_label).import(
-            rg_builder,
-            "restir-di-temporal",
-            // 此槽在上一轮写入后又被下一帧读作 history；FIF 等待未单独覆盖该额外读取。
-            RgImageState::STORAGE_READ_WRITE_RAY_TRACING,
-        );
-        let restir_final = restir_di_targets.final_reservoir(frame_label).import(
-            rg_builder,
-            "restir-di-final",
-            RgImageState::UNDEFINED_TOP,
-        );
-        let restir_history = restir_di_targets.temporal(previous_frame_label).import(
-            rg_builder,
-            "restir-di-history",
-            RgImageState::GENERAL,
-        );
-        let restir_surface = restir_di_targets.surface_key(frame_label).import(
-            rg_builder,
-            "restir-di-surface",
-            // 保持 GENERAL 并显式等待先前 RT 读取，不能用 UNDEFINED 提前丢弃 history 布局。
-            RgImageState::STORAGE_READ_WRITE_RAY_TRACING,
-        );
-        let restir_history_surface = restir_di_targets.surface_key(previous_frame_label).import(
-            rg_builder,
-            "restir-di-history-surface",
-            RgImageState::GENERAL,
-        );
-
         // compute graph 的输出 target 会被 present graph 继续读取；导出状态固定为 fragment read，
         // 让后续 resolve/GUI 叠加路径以明确状态重新导入。
         let color_target = main_view_targets.color(frame_label);
@@ -256,7 +205,6 @@ impl RealtimeRenderSubsystem
             "ray-tracing",
             RealtimeRtRgPass {
                 rt_pass: &resources.realtime_rt_pass,
-                device: ctx.resource_ctx.device(),
                 record_ctx,
                 render_scene: ctx.render_scene,
                 single_frame_image,
@@ -265,19 +213,10 @@ impl RealtimeRenderSubsystem
                 sky_sampling_mode,
                 sky_brightness,
                 analytic_nee_enabled,
-                restir_di_mode: restir_di_mode.shader_mode(),
-                restir_history_valid: jitter_delta.is_some(),
-                restir_history_jitter_delta: jitter_delta.unwrap_or([0.0; 2]),
                 sharc_mode: sharc_mode.shader_mode(),
                 sharc_capacity: sharc_targets.capacity(),
                 sharc_scene_scale,
                 sharc_reset,
-                restir_initial,
-                restir_temporal,
-                restir_final,
-                restir_history,
-                restir_surface,
-                restir_history_surface,
                 gbuffer_a,
                 gbuffer_b,
                 gbuffer_c,
@@ -461,63 +400,5 @@ impl RealtimeRenderSubsystem
         );
 
         RtPresentGraphTargets { present_image }
-    }
-}
-
-impl RestirReservoirTarget
-{
-    fn import(
-        self,
-        rg_builder: &mut RenderGraphBuilder<'_>,
-        name_prefix: &'static str,
-        initial_state: RgImageState,
-    ) -> RestirReservoirRgImages
-    {
-        // A/D 保存整型元数据，B/C 保存浮点采样参数，顺序与 Slang descriptor ABI 一致。
-        let mut import = |suffix: &str, target: ImageTarget| {
-            rg_builder.import_image(
-                format!("{name_prefix}-{suffix}"),
-                target.image,
-                Some(target.view),
-                target.format,
-                initial_state,
-                None,
-            )
-        };
-        RestirReservoirRgImages {
-            a: import("a", self.a),
-            b: import("b", self.b),
-            c: import("c", self.c),
-            d: import("d", self.d),
-        }
-    }
-}
-
-impl RestirSurfaceKeyTarget
-{
-    fn import(
-        self,
-        rg_builder: &mut RenderGraphBuilder<'_>,
-        name_prefix: &'static str,
-        initial_state: RgImageState,
-    ) -> RestirSurfaceKeyRgImages
-    {
-        // 四张 surface key 保留位置、材质和两种法线；不能改用压缩 RR/SR GBuffer。
-        let mut import = |suffix: &str, target: ImageTarget| {
-            rg_builder.import_image(
-                format!("{name_prefix}-{suffix}"),
-                target.image,
-                Some(target.view),
-                target.format,
-                initial_state,
-                None,
-            )
-        };
-        RestirSurfaceKeyRgImages {
-            a: import("a", self.a),
-            b: import("b", self.b),
-            c: import("c", self.c),
-            d: import("d", self.d),
-        }
     }
 }

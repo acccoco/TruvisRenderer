@@ -2,39 +2,15 @@
 
 use ash::vk;
 
-use truvis_gfx::core::device::GfxDevice;
 use truvis_render_foundation::render_scene_view::RenderSceneView;
 use truvis_render_graph::render_graph::{RgImageHandle, RgImageState, RgPass, RgPassBuilder, RgPassContext};
 use truvis_render_runtime::RenderPassRecordCtx;
 
-use super::{RealtimeRtPass, RealtimeRtPassData, RestirReservoirPassImages, RestirSurfaceKeyPassImages};
-
-/// RenderGraph 中的 ReSTIR DI reservoir image handles。
-#[derive(Clone, Copy)]
-pub struct RestirReservoirRgImages
-{
-    pub a: RgImageHandle,
-    pub b: RgImageHandle,
-    pub c: RgImageHandle,
-    pub d: RgImageHandle,
-}
-
-/// RenderGraph 中的 ReSTIR DI primary surface key image handles。
-#[derive(Clone, Copy)]
-pub struct RestirSurfaceKeyRgImages
-{
-    pub a: RgImageHandle,
-    pub b: RgImageHandle,
-    pub c: RgImageHandle,
-    pub d: RgImageHandle,
-}
+use super::{RealtimeRtPass, RealtimeRtPassData};
 
 pub struct RealtimeRtRgPass<'a>
 {
     pub rt_pass: &'a RealtimeRtPass,
-
-    /// 借用设备仅更新本 FIF 的 surface descriptor，不在录制阶段创建或销毁资源。
-    pub device: &'a GfxDevice,
 
     pub record_ctx: RenderPassRecordCtx<'a>,
     pub render_scene: &'a dyn RenderSceneView,
@@ -46,9 +22,6 @@ pub struct RealtimeRtRgPass<'a>
     pub sky_sampling_mode: u32,
     pub sky_brightness: f32,
     pub analytic_nee_enabled: bool,
-    pub restir_di_mode: u32,
-    pub restir_history_valid: bool,
-    pub restir_history_jitter_delta: [f32; 2],
 
     // ========== SHARC world-space radiance cache ==========
     // SHARC buffer 不进入 RenderGraph（它只跟踪 image），也不在这里传句柄：buffer 是持久资源，
@@ -57,14 +30,6 @@ pub struct RealtimeRtRgPass<'a>
     pub sharc_capacity: u32,
     pub sharc_scene_scale: f32,
     pub sharc_reset: bool,
-
-    // ========== ReSTIR DI 数据 ==========
-    pub restir_initial: RestirReservoirRgImages,
-    pub restir_temporal: RestirReservoirRgImages,
-    pub restir_final: RestirReservoirRgImages,
-    pub restir_history: RestirReservoirRgImages,
-    pub restir_surface: RestirSurfaceKeyRgImages,
-    pub restir_history_surface: RestirSurfaceKeyRgImages,
 
     // ========== GBuffer 数据 ==========
     pub gbuffer_a: RgImageHandle,
@@ -80,25 +45,17 @@ impl RgPass for RealtimeRtRgPass<'_>
 {
     fn setup(&mut self, builder: &mut RgPassBuilder)
     {
-        // RT pass 写入单帧输出、GBuffer 和 DLSS SR per-pixel inputs；
-        // ReSTIR DI 开启时同一 pass 内的后续 TraceRays phase 会读取 GBuffer/mvec/HDR，
-        // 因此这些图像在 RenderGraph 视角声明为 ray tracing storage read/write。
-        builder.read_write_image(self.single_frame_image, RgImageState::STORAGE_READ_WRITE_RAY_TRACING);
-        builder.read_write_image(self.gbuffer_a, RgImageState::STORAGE_READ_WRITE_RAY_TRACING);
-        builder.read_write_image(self.gbuffer_b, RgImageState::STORAGE_READ_WRITE_RAY_TRACING);
-        builder.read_write_image(self.gbuffer_c, RgImageState::STORAGE_READ_WRITE_RAY_TRACING);
+        // RT pass 写入单帧输出、GBuffer 和 DLSS per-pixel inputs，不在 pass 内回读。
+        builder.write_image(self.single_frame_image, RgImageState::STORAGE_WRITE_RAY_TRACING);
+        builder.write_image(self.gbuffer_a, RgImageState::STORAGE_WRITE_RAY_TRACING);
+        builder.write_image(self.gbuffer_b, RgImageState::STORAGE_WRITE_RAY_TRACING);
+        builder.write_image(self.gbuffer_c, RgImageState::STORAGE_WRITE_RAY_TRACING);
         builder.write_image(self.depth, RgImageState::STORAGE_WRITE_RAY_TRACING);
-        builder.read_write_image(self.motion_vectors, RgImageState::STORAGE_READ_WRITE_RAY_TRACING);
+        builder.write_image(self.motion_vectors, RgImageState::STORAGE_WRITE_RAY_TRACING);
         builder.write_image(self.rr_diffuse_albedo, RgImageState::STORAGE_WRITE_RAY_TRACING);
         builder.write_image(self.rr_specular_albedo, RgImageState::STORAGE_WRITE_RAY_TRACING);
         builder.write_image(self.rr_specular_hit_distance, RgImageState::STORAGE_WRITE_RAY_TRACING);
 
-        self.restir_initial.setup(builder);
-        self.restir_temporal.setup(builder);
-        self.restir_final.setup(builder);
-        self.restir_history.setup(builder);
-        self.restir_surface.setup(builder);
-        self.restir_history_surface.setup(builder);
     }
 
     fn execute(&self, ctx: &RgPassContext<'_>)
@@ -126,15 +83,7 @@ impl RgPass for RealtimeRtRgPass<'_>
             .get_image_and_view_handle(self.rr_specular_hit_distance)
             .expect("RealtimeRtRgPass: rr_specular_hit_distance not found");
 
-        let restir_initial = self.restir_initial.resolve(ctx, "restir_initial");
-        let restir_temporal = self.restir_temporal.resolve(ctx, "restir_temporal");
-        let restir_final = self.restir_final.resolve(ctx, "restir_final");
-        let restir_history = self.restir_history.resolve(ctx, "restir_history");
-        let restir_surface = self.restir_surface.resolve(ctx, "restir_surface");
-        let restir_history_surface = self.restir_history_surface.resolve(ctx, "restir_history_surface");
-
         self.rt_pass.ray_trace(
-            self.device,
             &self.record_ctx,
             self.render_scene,
             ctx.cmd,
@@ -146,19 +95,10 @@ impl RgPass for RealtimeRtRgPass<'_>
                 sky_sampling_mode: self.sky_sampling_mode,
                 sky_brightness: self.sky_brightness,
                 analytic_nee_enabled: self.analytic_nee_enabled,
-                restir_di_mode: self.restir_di_mode,
-                restir_history_valid: self.restir_history_valid,
-                restir_history_jitter_delta: self.restir_history_jitter_delta,
                 sharc_mode: self.sharc_mode,
                 sharc_capacity: self.sharc_capacity,
                 sharc_scene_scale: self.sharc_scene_scale,
                 sharc_reset: self.sharc_reset,
-                restir_initial,
-                restir_temporal,
-                restir_final,
-                restir_history,
-                restir_surface,
-                restir_history_surface,
                 gbuffer_a,
                 gbuffer_a_view,
                 gbuffer_b,
@@ -177,69 +117,5 @@ impl RgPass for RealtimeRtRgPass<'_>
                 rr_specular_hit_distance_view,
             },
         );
-    }
-}
-
-impl RestirReservoirRgImages
-{
-    fn setup(self, builder: &mut RgPassBuilder)
-    {
-        for image in [self.a, self.b, self.c, self.d] {
-            builder.read_write_image(image, RgImageState::STORAGE_READ_WRITE_RAY_TRACING);
-        }
-    }
-
-    fn resolve(self, ctx: &RgPassContext<'_>, label: &str) -> RestirReservoirPassImages
-    {
-        let resolve = |image, suffix: &str| {
-            ctx.get_image_and_view_handle(image)
-                .unwrap_or_else(|| panic!("RealtimeRtRgPass: {label}.{suffix} not found"))
-        };
-        let (a, a_view) = resolve(self.a, "a");
-        let (b, b_view) = resolve(self.b, "b");
-        let (c, c_view) = resolve(self.c, "c");
-        let (d, d_view) = resolve(self.d, "d");
-        RestirReservoirPassImages {
-            a,
-            a_view,
-            b,
-            b_view,
-            c,
-            c_view,
-            d,
-            d_view,
-        }
-    }
-}
-
-impl RestirSurfaceKeyRgImages
-{
-    fn setup(self, builder: &mut RgPassBuilder)
-    {
-        for image in [self.a, self.b, self.c, self.d] {
-            builder.read_write_image(image, RgImageState::STORAGE_READ_WRITE_RAY_TRACING);
-        }
-    }
-
-    fn resolve(self, ctx: &RgPassContext<'_>, label: &str) -> RestirSurfaceKeyPassImages
-    {
-        let resolve = |image, suffix: &str| {
-            ctx.get_image_and_view_handle(image)
-                .unwrap_or_else(|| panic!("RealtimeRtRgPass: {label}.{suffix} not found"))
-        };
-        let (a, a_view) = resolve(self.a, "a");
-        let (b, b_view) = resolve(self.b, "b");
-        let (c, c_view) = resolve(self.c, "c");
-        let (d, d_view) = resolve(self.d, "d");
-        RestirSurfaceKeyPassImages {
-            a,
-            a_view,
-            b,
-            b_view,
-            c,
-            c_view,
-            d,
-            d_view,
-        }
     }
 }
