@@ -5,7 +5,6 @@ edition = "2024"
 description = ""
 
 [dependencies]
-truvis-render-foundation = { workspace = true }
 truvis-gfx = { workspace = true }
 
 
@@ -14,3 +13,4 @@ itertools = { workspace = true }
 log = { workspace = true }
 slotmap = { workspace = true }
 tracy-client = { workspace = true }
+vk-mem = { workspace = true }

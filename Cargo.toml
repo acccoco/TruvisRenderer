@@ -19,13 +19,11 @@ members = [
     "engine/runtime/e20-asset/truvis-asset",
     "engine/runtime/e30-world/truvis-world",
     # runtime render
-    "engine/runtime/e40-render/truvis-render-foundation",
     "engine/runtime/e40-render/truvis-render-graph",
     "engine/runtime/e40-render/truvis-render-runtime",
     # runtime render loop
     "engine/runtime/e50-render-loop/truvis-render-loop",
     # runtime platform
-    "engine/runtime/e60-platform/truvis-render-thread",
     "engine/runtime/e60-platform/truvis-winit-host",
     # shader 绑定相关
     "engine/shader/truvis-shader-binding",
@@ -36,12 +34,6 @@ members = [
     # renderer
     "renderer/truvis-renderer",
     "renderer/renderer-kit",
-    "renderer/renderer-common",
-    "renderer/renderer-imgui",
-    "renderer/renderer-dlss",
-    "renderer/modes/renderer-mode-raster",
-    "renderer/modes/renderer-mode-rt",
-    "renderer/modes/renderer-mode-pathtracer",
     "renderer/samples/triangle-renderer",
     "renderer/samples/shader-toy-renderer",
     "renderer/shader/truvis-renderer-shader-binding",
@@ -83,22 +75,14 @@ truvis-descriptor-layout-trait = { path = "engine/runtime/e10-gfx/truvis-descrip
 truvis-asset = { path = "engine/runtime/e20-asset/truvis-asset" }
 truvis-world = { path = "engine/runtime/e30-world/truvis-world" }
 # runtime render
-truvis-render-foundation = { path = "engine/runtime/e40-render/truvis-render-foundation" }
 truvis-render-graph = { path = "engine/runtime/e40-render/truvis-render-graph" }
 truvis-render-runtime = { path = "engine/runtime/e40-render/truvis-render-runtime" }
 # runtime render loop
 truvis-render-loop = { path = "engine/runtime/e50-render-loop/truvis-render-loop" }
 # runtime platform
-truvis-render-thread = { path = "engine/runtime/e60-platform/truvis-render-thread" }
 truvis-winit-host = { path = "engine/runtime/e60-platform/truvis-winit-host" }
 # renderer
 renderer-kit = { path = "renderer/renderer-kit" }
-renderer-common = { path = "renderer/renderer-common" }
-renderer-imgui = { path = "renderer/renderer-imgui" }
-renderer-dlss = { path = "renderer/renderer-dlss" }
-renderer-mode-raster = { path = "renderer/modes/renderer-mode-raster" }
-renderer-mode-rt = { path = "renderer/modes/renderer-mode-rt" }
-renderer-mode-pathtracer = { path = "renderer/modes/renderer-mode-pathtracer" }
 truvis-renderer-shader-binding = { path = "renderer/shader/truvis-renderer-shader-binding" }
 truvis-renderer = { path = "renderer/truvis-renderer" }
 triangle-renderer = { path = "renderer/samples/triangle-renderer" }

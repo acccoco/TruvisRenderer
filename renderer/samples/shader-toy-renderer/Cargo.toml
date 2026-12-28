@@ -7,9 +7,7 @@ description = "ShaderToy sample renderer"
 [dependencies]
 truvis-render-loop = { workspace = true }
 renderer-kit = { workspace = true }
-renderer-imgui = { workspace = true }
 truvis-gfx = { workspace = true }
-truvis-render-foundation = { workspace = true }
 truvis-render-graph = { workspace = true }
 truvis-render-runtime = { workspace = true }
 truvis-shader-manifest = { workspace = true }

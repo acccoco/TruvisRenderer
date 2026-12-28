@@ -8,9 +8,6 @@ description = "简化 shader binding，通过属性宏来生成 descriptor bindi
 proc-macro = true
 
 [dependencies]
-# truvis
-truvis-descriptor-layout-trait = { workspace = true }
-
 # other
 syn = { workspace = true }
 quote = { workspace = true }

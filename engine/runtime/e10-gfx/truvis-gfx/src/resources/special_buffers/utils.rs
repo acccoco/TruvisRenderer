@@ -21,18 +21,18 @@ macro_rules! impl_derive_buffer {
         impl<$($generic $(: $bound)?),*> $name<$($generic),*> {
             pub fn destroy_mut(
                 &mut self,
-                ctx: $crate::gfx::GfxResourceCtx<'_>,
+                gfx: &$crate::gfx::Gfx,
                 reason: $crate::resources::lifecycle::DestroyReason,
             ) {
-                self.$inner.destroy_mut(ctx, reason);
+                self.$inner.destroy_mut(gfx, reason);
             }
 
             pub fn destroy(
                 self,
-                ctx: $crate::gfx::GfxResourceCtx<'_>,
+                gfx: &$crate::gfx::Gfx,
                 reason: $crate::resources::lifecycle::DestroyReason,
             ) {
-                self.$inner.destroy(ctx, reason);
+                self.$inner.destroy(gfx, reason);
             }
         }
     };
@@ -55,18 +55,18 @@ macro_rules! impl_derive_buffer {
         impl $name {
             pub fn destroy_mut(
                 &mut self,
-                ctx: $crate::gfx::GfxResourceCtx<'_>,
+                gfx: &$crate::gfx::Gfx,
                 reason: $crate::resources::lifecycle::DestroyReason,
             ) {
-                self.$inner.destroy_mut(ctx, reason);
+                self.$inner.destroy_mut(gfx, reason);
             }
 
             pub fn destroy(
                 self,
-                ctx: $crate::gfx::GfxResourceCtx<'_>,
+                gfx: &$crate::gfx::Gfx,
                 reason: $crate::resources::lifecycle::DestroyReason,
             ) {
-                self.$inner.destroy(ctx, reason);
+                self.$inner.destroy(gfx, reason);
             }
         }
     };

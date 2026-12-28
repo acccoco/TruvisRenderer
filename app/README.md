@@ -19,7 +19,7 @@
 - Tauri API、`AppHandle`、invoke/event、dialog 和两秒 request timeout 只存在于 `truvis-app`。
 - standalone sample 负责日志、图标、窗口参数和启动选择，并把 Renderer factory 交给 `StandaloneWinitHost`；场景由 RenderThread Client 构建。
 - Tauri 主线程和 WebView 不直接访问 `GameWorld`、Vulkan、RenderGraph、具体 pass 或 Renderer subsystem；
-  RenderThread 上的 App Client 通过 `RendererClient` 在 update 阶段借用 `GameWorld`、`AssetSystem` 和 `AssetImports`。
+  RenderThread 上的 App Client 通过 `RendererClient` 在 update 阶段借用 `GameWorld`、`AssetRegistry` 和 `AssetImports`。
 - 主体 Tauri parent window 必须晚于 Renderer/Runtime/Vulkan、child HWND 与 notification task 销毁。
 
 Truvis 与 Cornell 两个入口都默认 Manual，均支持 `--scene manual|sponza|cornell`。两者使用相同渲染与交互能力，区别是 standalone 窗口与 Tauri/Web Editor 配套设施。

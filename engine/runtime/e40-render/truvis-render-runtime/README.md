@@ -1,19 +1,19 @@
 # truvis-render-runtime
 
 `truvis-render-runtime` 是被 `truvis-render-loop::RenderLoop` 驱动的渲染运行时集成层。
-它持有 Vulkan `Gfx`、独立的 `AssetSystem` 与 `AssetImports`、一组
-`World`（`GameWorld` + `RenderWorld`），以及 frame/binding/present 基础设施。
+它持有 Vulkan `Gfx`、纯 CPU `AssetRegistry` 与 `AssetImports`、GPU 镜像 `GpuAssetSystem`、
+`GameWorld` 与 `BaseSceneServices`，以及 frame/binding/present 基础设施。
 init/update 向业务层提供场景、资产与导入入口，prepare 生成 pass 可读取的场景。
 
 ## 职责边界
 
 - 拥有 `Gfx` root owner，并保证所有 GPU 子资源先于 `Gfx` 销毁。
 - 提供 `begin_frame`、`update_phase`、`prepare_base`、`render_phase`、`present`、`end_frame`、
-  `handle_resize`、`reconfigure`、`shutdown_phase` 和 `destroy` 等生命周期入口。
-- 产出 `RenderRuntimeInitCtx`、`RenderRuntimeUpdateCtx`、`RenderRuntimePrepareCtx`、`RenderRuntimeRenderCtx`、
-  `RenderRuntimeReconfigureCtx`、`RenderRuntimeResizeCtx` 和 `RenderRuntimeShutdownCtx`，让上层只能在对应阶段访问窄化能力。
+  `handle_resize`、`reconfigure_phase`、`resource_rebuild_ctx` 和 `destroy` 等生命周期入口。
+- 产出 6 个阶段 context：`GpuResourceCtx`、`RenderInitCtx`、`RenderReconfigureCtx`、`RenderUpdateCtx`、
+  `RenderPrepareCtx` 和 `RenderFrameCtx`，让上层只能在对应阶段访问窄化能力。
 - 通过 `BaseSceneServices` 按激活渲染模式声明的 `BaseCapabilities` 按需启停 `GpuSceneService`、`SceneTlas`、`instance_motion_history` 与 `GpuSkyStore`（未声明服务零显存、零更新开销；模式切换关闭 `tlas` 时在 GPU idle 点调用 `release_all_blas`）。
-- 仅保留常驻 `VertexLayoutSoA3D` 几何上传与按需 BLAS 构建（`AssetSystem::mesh_geometries` 供光栅化模式与解耦后的公用描边直接读取）。
+- 仅保留常驻 `VertexLayoutSoA3D` 几何上传与按需 BLAS 构建（`GpuAssetSystem::mesh_geometries` 供光栅化模式与解耦后的公用描边直接读取）。
 - 负责 surface/swapchain/present image wrapper、acquire/present semaphore 与窗口 resize 重建。
 - 不负责窗口事件循环、具体渲染模式/子系统编排、同步 raycast、draw cache、GUI RenderGraph 适配或 Assimp 文件导入。
 
@@ -102,7 +102,7 @@ selection 与同步 raycast 只查询当前 prepare 快照，
 - `GameWorld` 保存层级和绑定、灯光和环境，用变更批次与 revision 驱动本 World 的 prepare。
   `AssetImports` 消费 `AssetLoadWorker` 返回的 `LoadResult`，向 `AssetSystem` 登记资源。场景实例化由上层调用。
 
-- `GfxResourceRegistry` 承载 manager-owned GPU image/buffer/view 生命周期。
+- `GfxImageRegistry`（位于 `truvis-render-graph`）承载 GPU image/view 生命周期。
   延迟释放每个有效 handle 只保留最新退役帧，null/stale 请求不入队；重复请求不能提前释放。
   cleanup 由 begin_frame 在 FIF timeline 等待后调用；registry 不自行同步 GPU，调用方须先停止
   后续发布/使用。立即释放仍要求已证明 GPU 不再引用；image 回收包含关联的所有 views。
@@ -141,8 +141,8 @@ selection 与同步 raycast 只查询当前 prepare 快照，
 - `AnalyticLightTable` 对账 analytic light revision，按 FIF 持有 point / spot / area light structured buffer；
   变化时标记全部 FIF，当前 frame label 使用前上传最新 GameWorld 的灯光快照，并向 scene root 提供
   device address、count 和 analytic light version。
-- `BaseSceneView` 实现 `RenderSceneView` 并公开 `capabilities()`、`instance_record(slot)` 与 `instance_slot_of(node)`，供各渲染模式构建自有 `RenderWorld` 与还原异步拾取结果。
-- 同步 `RayCastService`、`WorldSubmeshRasterView` 和底座 `RasterDrawCache` 已移除；拾取与光栅绘制批次均下沉到对应渲染模式 crate 与 `renderer-common`。
+- `BaseSceneView`（具体只读视图）公开 `capabilities()`、`instance_record(slot)`、`instance_slot_of(node)`、`tlas_handle(label)`、`accum_signature(label)` 与 `sky_brightness()`，供各渲染模式构建自有绘制列表与还原异步拾取结果。
+- 同步 `RayCastService`、`WorldSubmeshRasterView` 和底座 `RasterDrawCache` 已移除；拾取与光栅绘制批次均下沉到 `truvis-renderer`。
 - `SwapchainPresenter` 拥有 surface、swapchain wrapper、swapchain image/view handle 和 present 同步对象；
   Renderer/子系统只通过 `PresentView` 查询 swapchain 信息，并通过 `ImportedPresentTarget` 接入 RenderGraph，不直接访问 owner 字段或 semaphore。
   窗口初始化拒绝覆盖已有 Presenter；构造时逐项持有新资源，未提交阶段失败显式回收。
@@ -164,13 +164,9 @@ selection 与同步 raycast 只查询当前 prepare 快照，
   `BindlessManager` 只提供 sampled-image SRV 注册与 FIF 延迟回收，不提供 combined-image-sampler 或 storage-image 表。
 - GPU 资产存储、实例表、`RenderWorld` 数据结构和 prepare 辅助逻辑都是 runtime 私有实现；
   render-side scene owner、resolver trait 和环境绑定快照都收敛在私有 `render_world` 模块。
-- `RenderRuntimeRenderCtx` 暴露 `RenderPassRecordCtx`、scene/selection/present 只读视图、timeline
-  和 device/resource/queue/设备查询能力；不暴露 texture/mesh manager owner，pass 不能绕过
-  runtime 私有 bridge 读取上传缓存。只读 scene 不等于禁止调用底层 GPU 分配或提交接口。
-- render 阶段的 `ShaderBindingView` 只暴露 global set layouts/sets；固定管线 image 由各 pass 解析 view handle 并写入
-  自己的 local descriptor，不能反查或依赖全局 bindless slot。
-- `RenderRuntimePrepareCtx` 提供 `changed_nodes`、`base_scene`、`world`、`assets` 与 `history_invalidated`，供模式在 `prepare_base` 后增量同步自有 `RenderWorld`。
-- `RenderRuntimeReconfigureCtx` 仅在帧间 GPU idle 安全点提供 `shutdown_ctx()`、`reconfigure_capabilities(...)` 与 `init_ctx()` 阶段方法。
+- `RenderFrameCtx` 暴露只读 `BaseSceneView`、`global_descriptors`、`images` (`GfxImageRegistry`)、present 与 timeline 视图；不暴露上传缓存。
+- `RenderPrepareCtx` 提供 `gfx`、`world`、`assets` (`&AssetRegistry`)、`gpu_assets` (`&GpuAssetSystem`)、`base_scene` 与 `history_invalidated`。
+- `RenderReconfigureCtx` 仅在帧间 GPU idle 安全点提供 `gpu()`、`reconfigure_capabilities(...)` 与 `reset_render_extent_to_output()`。
 
 ## 生命周期
 
@@ -189,8 +185,8 @@ selection 与同步 raycast 只查询当前 prepare 快照，
   先同步共享资产，再通过 RenderWorld 上传场景
   和 per-frame data，再刷新 per-frame descriptor。
 - `prepare_base` 完成后由 `RenderLoop` 调用 `prepare_render_world`，供激活模式同步自有 `ModeRenderWorld` 并上传异步拾取查询；不再存在阻塞式 `ray_cast_phase`。
-- `render_phase` 返回只读 render Ctx；pass 只能读取 `RenderPassRecordCtx`、`RenderSceneView`、
-  present target 和 timeline，不再修改 CPU scene 或接触 manager owner。
+- `render_phase` 返回只读 `RenderFrameCtx`；pass 只能读取 `BaseSceneView`、`GfxImageRegistry`、
+  present target 和 timeline，不再修改 CPU scene 或接触上传队列 owner。
 - `present` 只提交当前 swapchain image 到 present queue；渲染命令提交由上层 render graph 完成。
 - `end_frame` 在 present 或空 signal 提交正常返回后推进 `FrameTiming` frame id，切换
   下一帧 FIF label；不表示 GPU 已完成。frame id 耗尽时明确失败，不回绕到旧 timeline 序号。

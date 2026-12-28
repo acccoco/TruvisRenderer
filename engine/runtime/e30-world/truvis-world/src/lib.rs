@@ -7,7 +7,7 @@ mod light_parameters;
 mod transform;
 
 pub use edit_error::{SceneEditError, SceneHandleKind};
-pub use game_world::{GameWorld, SceneSkyState, WorldNode};
+pub use game_world::{AreaLight, GameWorld, PointLight, SceneSkyState, SpotLight, WorldNode};
 pub use handle::{LightHandle, LightTarget, NodeHandle};
 pub use light_parameters::{AreaLightShape, LightPatch};
 pub use transform::{TransformDecompositionError, TransformTrs};

@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use truvis_render_foundation::frame_label::FrameLabel;
+use truvis_render_graph::FrameLabel;
 
 /// `RenderRuntime` 独占的帧序号、时间快照与限帧状态。
 ///

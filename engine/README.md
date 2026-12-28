@@ -12,11 +12,11 @@
 - `tools/`：资源准备、shader 编译、shader binding codegen 和 CXX binding 构建支持。
 - `runtime/e00-foundation/`：运行时和构建工具共用的日志、通用工具、工作区路径与 Shader 清单。
 - `runtime/e10-gfx/`：Vulkan RHI、资源、队列、同步、swapchain、pipeline 和 descriptor layout。
-- [`runtime/e20-asset/`](runtime/e20-asset/truvis-asset/README.md) 定义 CPU 资产、导入器、程序化几何与后台任务。
-- [`runtime/e30-world/`](runtime/e30-world/truvis-world/README.md) 负责节点层级、几何绑定、灯光和环境编辑。
-- `runtime/e40-render/`：Render foundation、RenderGraph、RenderRuntime、RenderWorld 和 GPU bridge。
-- `runtime/e50-render-loop/`：Renderer phase contract、RenderLoop 和线程控制契约。
-- `runtime/e60-platform/`：RenderThread、standalone/embedded winit host 和窗口输入适配。
+- [`runtime/e20-asset/`](runtime/e20-asset/truvis-asset/README.md) 定义纯 CPU `AssetRegistry`、`AssetImports`、导入器、程序化几何与后台任务。
+- [`runtime/e30-world/`](runtime/e30-world/truvis-world/README.md) 负责节点层级、几何绑定、纯 CPU `glam::Vec3` 灯光和环境编辑。
+- `runtime/e40-render/`：`truvis-render-graph`（含 `FrameLabel` / `GfxImageRegistry`）与 `truvis-render-runtime`（`GpuAssetSystem` / `BaseSceneServices` / 6 个阶段 context）。
+- `runtime/e50-render-loop/`：`Renderer` trait、`RenderLoop` 与 OS `RenderThread` 宿主。
+- `runtime/e60-platform/`：`truvis-winit-host`（standalone/embedded winit host 和窗口输入适配）。
 - `shader/`：Engine-owned shader 源码、ABI 和 `truvis-shader-binding`。
 
 Renderer 层位于 workspace 顶层 `../renderer/`，应用层位于 `../app/`。Engine 不依赖这两个顶层业务目录。

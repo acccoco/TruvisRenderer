@@ -1,7 +1,7 @@
 use ash::vk;
 use itertools::Itertools;
 
-use truvis_descriptor_layout_trait::DescriptorBindingItem;
+use crate::descriptors::DescriptorBindingItem;
 
 pub struct GfxWriteDescriptorSet {
     pub dst_set: vk::DescriptorSet,

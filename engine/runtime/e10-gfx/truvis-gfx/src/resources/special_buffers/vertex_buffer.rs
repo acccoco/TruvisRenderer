@@ -6,9 +6,7 @@ use std::{
 use ash::{vk, vk::Handle};
 
 use crate::resources::layout::GfxVertexLayout;
-use crate::{
-    core::debug_messenger::DebugType, gfx::GfxResourceCtx, impl_derive_buffer, resources::buffer::GfxBuffer,
-};
+use crate::{core::debug_messenger::DebugType, gfx::Gfx, impl_derive_buffer, resources::buffer::GfxBuffer};
 
 pub struct GfxVertexBuffer<L: GfxVertexLayout> {
     inner: GfxBuffer,
@@ -18,14 +16,14 @@ pub struct GfxVertexBuffer<L: GfxVertexLayout> {
 }
 impl_derive_buffer!(GfxVertexBuffer<L: GfxVertexLayout>, GfxBuffer, inner);
 impl<L: GfxVertexLayout> GfxVertexBuffer<L> {
-    pub fn new_device_local(ctx: GfxResourceCtx<'_>, vertex_cnt: usize, debug_name: impl AsRef<str>) -> Self {
-        Self::new(ctx, vertex_cnt, false, debug_name)
+    pub fn new_device_local(gfx: &Gfx, vertex_cnt: usize, debug_name: impl AsRef<str>) -> Self {
+        Self::new(gfx, vertex_cnt, false, debug_name)
     }
 
-    pub fn new(ctx: GfxResourceCtx<'_>, vertex_cnt: usize, mmap: bool, debug_name: impl AsRef<str>) -> Self {
+    pub fn new(gfx: &Gfx, vertex_cnt: usize, mmap: bool, debug_name: impl AsRef<str>) -> Self {
         let buffer_size = L::buffer_size(vertex_cnt);
         let buffer = GfxBuffer::new(
-            ctx,
+            gfx,
             buffer_size as vk::DeviceSize,
             vk::BufferUsageFlags::VERTEX_BUFFER
                 | vk::BufferUsageFlags::TRANSFER_DST

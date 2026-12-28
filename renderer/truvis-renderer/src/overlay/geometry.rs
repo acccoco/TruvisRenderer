@@ -1,5 +1,6 @@
-use renderer_common::effects::viewport_overlay::ViewportOverlayVertex;
-use truvis_render_foundation::render_view::RenderView;
+use truvis_render_runtime::RenderView;
+
+use crate::effects::viewport_overlay::ViewportOverlayVertex;
 
 /// 本帧屏幕几何构造器。所有输出共用物理像素、矩形裁剪和 clip-space ABI。
 pub(crate) struct OverlayGeometry<'a> {
@@ -25,7 +26,6 @@ impl<'a> OverlayGeometry<'a> {
         }
     }
 
-    /// CPU 矩形裁剪也用于右下角小视口，不增加额外 scissor 批次或 GPU pass。
     fn triangle(&mut self, triangle: [glam::Vec2; 3], color: glam::Vec4) {
         if !self.viewport.is_finite()
             || self.viewport.min_element() <= 0.0

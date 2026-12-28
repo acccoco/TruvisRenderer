@@ -4,10 +4,7 @@ use ash::{vk, vk::Handle};
 
 use crate::resources::layout::GfxIndexType;
 use crate::{
-    core::debug_messenger::DebugType,
-    gfx::{GfxImmediateCtx, GfxResourceCtx},
-    impl_derive_buffer,
-    resources::buffer::GfxBuffer,
+    core::debug_messenger::DebugType, gfx::Gfx, impl_derive_buffer, resources::buffer::GfxBuffer,
 };
 
 /// 索引类型决定 Vulkan index type、分配容量和上传元素宽度。
@@ -22,14 +19,14 @@ pub struct GfxIndexBuffer<T: GfxIndexType> {
 impl_derive_buffer!(GfxIndexBuffer<T: GfxIndexType>, GfxBuffer, inner);
 // 创建与初始化
 impl<T: GfxIndexType> GfxIndexBuffer<T> {
-    pub fn new_device_local(ctx: GfxResourceCtx<'_>, index_cnt: usize, debug_name: impl AsRef<str>) -> Self {
-        Self::new(ctx, index_cnt, false, debug_name)
+    pub fn new_device_local(gfx: &Gfx, index_cnt: usize, debug_name: impl AsRef<str>) -> Self {
+        Self::new(gfx, index_cnt, false, debug_name)
     }
 
-    pub fn new(ctx: GfxResourceCtx<'_>, index_cnt: usize, mmap: bool, debug_name: impl AsRef<str>) -> Self {
+    pub fn new(gfx: &Gfx, index_cnt: usize, mmap: bool, debug_name: impl AsRef<str>) -> Self {
         let size = index_cnt.checked_mul(T::byte_size()).expect("index buffer size overflow");
         let buffer = GfxBuffer::new(
-            ctx,
+            gfx,
             size as vk::DeviceSize,
             vk::BufferUsageFlags::INDEX_BUFFER
                 | vk::BufferUsageFlags::TRANSFER_DST
@@ -49,17 +46,12 @@ impl<T: GfxIndexType> GfxIndexBuffer<T> {
 
     /// 创建 index buffer，并向其内写入数据
     #[inline]
-    pub fn new_with_data(
-        resource_ctx: GfxResourceCtx<'_>,
-        immediate_ctx: GfxImmediateCtx<'_>,
-        data: &[T],
-        debug_name: impl AsRef<str>,
-    ) -> Self
+    pub fn new_with_data(gfx: &Gfx, data: &[T], debug_name: impl AsRef<str>) -> Self
     where
         T: bytemuck::NoUninit,
     {
-        let mut index_buffer = Self::new_device_local(resource_ctx, data.len(), debug_name);
-        index_buffer.transfer_data_sync(resource_ctx, immediate_ctx, data);
+        let mut index_buffer = Self::new_device_local(gfx, data.len(), debug_name);
+        index_buffer.transfer_data_sync(gfx, data);
         index_buffer
     }
 }

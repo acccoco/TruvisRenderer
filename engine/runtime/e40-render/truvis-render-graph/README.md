@@ -10,7 +10,8 @@
 - 汇总 imported image wait semaphore、exported image signal semaphore 以及额外 signal semaphore
 - 编译为 `CompiledGraph`，再执行 command recording 并生成 queue submit 所需信息
 - 输出 execution plan，辅助定位 pass 顺序、资源访问、barrier 和 semaphore
-- 执行阶段只通过 `GfxResourceAccess` 查询 imported image / image view，不依赖 runtime 的 concrete resource manager
+- 并入 `FrameLabel` 与精简后的 `GfxImageRegistry`（仅管理 image/view，不携带 buffer pool）
+- 执行阶段直接通过具体 `&GfxImageRegistry` 查询 imported image / image view
 
 ## 顺序执行模型
 

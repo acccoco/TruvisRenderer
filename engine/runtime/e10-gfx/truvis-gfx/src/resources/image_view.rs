@@ -1,7 +1,7 @@
 use ash::vk;
 use ash::vk::Handle;
 
-use crate::{core::debug_messenger::DebugType, gfx::GfxDeviceCtx, resources::lifecycle::DestroyReason};
+use crate::{core::debug_messenger::DebugType, gfx::Gfx, resources::lifecycle::DestroyReason};
 
 pub struct GfxImageView {
     handle: vk::ImageView,
@@ -24,9 +24,9 @@ impl DebugType for GfxImageView {
 }
 // 创建与初始化
 impl GfxImageView {
-    pub fn new(ctx: GfxDeviceCtx<'_>, image: vk::Image, view_desc: GfxImageViewDesc, name: impl AsRef<str>) -> Self {
+    pub fn new(gfx: &Gfx, image: vk::Image, view_desc: GfxImageViewDesc, name: impl AsRef<str>) -> Self {
         assert!(view_desc.mip.1 > 0 && view_desc.layer.1 > 0, "image view mip/layer count must be nonzero");
-        let gfx_device = ctx.device();
+        let gfx_device = gfx.gfx_device();
         let name = name.as_ref().to_owned();
 
         let info = vk::ImageViewCreateInfo {
@@ -58,7 +58,7 @@ impl GfxImageView {
 }
 // 销毁
 impl GfxImageView {
-    pub fn destroy(mut self, ctx: GfxDeviceCtx<'_>, reason: DestroyReason) {
+    pub fn destroy(mut self, gfx: &Gfx, reason: DestroyReason) {
         if self.handle.is_null() {
             return;
         }
@@ -66,7 +66,7 @@ impl GfxImageView {
         log::trace!("Destroying GfxImageView name={} raw={:#x} reason={}", self.name, self.handle.as_raw(), reason);
 
         unsafe {
-            ctx.device().destroy_image_view(self.handle, None);
+            gfx.gfx_device().destroy_image_view(self.handle, None);
         }
         self.handle = vk::ImageView::null();
     }

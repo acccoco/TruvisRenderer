@@ -63,10 +63,6 @@ pub struct GfxCore {
 
 // 创建与销毁
 impl GfxCore {
-    pub fn new(app_name: String, engine_name: String, instance_extra_exts: Vec<&'static CStr>) -> Self {
-        Self::new_with_entry_source(app_name, engine_name, instance_extra_exts, VulkanEntrySource::System)
-    }
-
     /// 独立 Vulkan core 的创建入口，不协调外部 SDK；Streamline 生产路径由 Gfx 统一构造。
     pub fn new_with_entry_source(
         app_name: String,

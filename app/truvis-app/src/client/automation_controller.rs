@@ -4,6 +4,7 @@ use std::{
 };
 
 use truvis_asset::{
+    AssetImports, AssetRegistry,
     handle::PrefabAssetHandle,
     load::LoadState,
     prefab::{NodeId, PrefabSelection},
@@ -15,7 +16,6 @@ use truvis_editor_bridge::{
         NodeTransformDto, PrefabNodeDto, PrefabSceneDto, PrefabStatusDto, SceneSummaryDto, SceneVersion,
     },
 };
-use truvis_render_runtime::assets::{AssetImports, AssetSystem};
 use truvis_world::{GameWorld, TransformTrs};
 
 use super::scene_adapter::WorldSceneAdapter;
@@ -57,7 +57,7 @@ impl AutomationController
     pub(crate) fn process_requests(
         &mut self,
         world: &mut GameWorld,
-        assets: &mut AssetSystem,
+        assets: &mut AssetRegistry,
         imports: &mut AssetImports,
     )
     {
@@ -80,7 +80,7 @@ impl AutomationController
     fn process_request(
         &self,
         world: &mut GameWorld,
-        assets: &mut AssetSystem,
+        assets: &mut AssetRegistry,
         imports: &mut AssetImports,
         envelope: RequestEnvelope<AutomationRequest, AutomationResponse>,
     )
@@ -92,7 +92,7 @@ impl AutomationController
         let _ = envelope.reply.send(response.unwrap_or_else(AutomationResponse::Error));
     }
 
-    fn query(world: &GameWorld, assets: &AssetSystem, query: AutomationQuery)
+    fn query(world: &GameWorld, assets: &AssetRegistry, query: AutomationQuery)
     -> Result<AutomationResponse, EditorError>
     {
         Ok(match query {
@@ -127,7 +127,7 @@ impl AutomationController
 
     fn command(
         world: &mut GameWorld,
-        assets: &mut AssetSystem,
+        assets: &mut AssetRegistry,
         imports: &mut AssetImports,
         command: AutomationCommand,
     ) -> Result<AutomationResponse, EditorError>
@@ -212,7 +212,7 @@ impl AutomationController
         }
     }
 
-    fn prefab_status(assets: &AssetSystem, prefab_id: String) -> Result<PrefabStatusDto, EditorError>
+    fn prefab_status(assets: &AssetRegistry, prefab_id: String) -> Result<PrefabStatusDto, EditorError>
     {
         let handle = WorldSceneAdapter::decode_key::<PrefabAssetHandle>("prefab", &prefab_id)?;
         let Some(record) = assets.prefab(handle) else {

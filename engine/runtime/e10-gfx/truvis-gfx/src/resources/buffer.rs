@@ -6,7 +6,7 @@ use vk_mem::Alloc;
 
 use crate::{
     core::debug_messenger::DebugType,
-    gfx::{GfxImmediateCtx, GfxResourceCtx},
+    gfx::Gfx,
     resources::{lifecycle::DestroyReason, vma_debug::with_vma_debug_name},
 };
 
@@ -20,12 +20,10 @@ pub struct GfxBuffer {
     map_ptr: Option<*mut u8>,
     /// safe POD 原地修改只允许初始化过的映射；只写 staging/SBT 不开放此借用。
     zero_initialized: bool,
-    /// 只有在 buffer usage 包含 SHADER_DEVICE_ADDRESS 时才有值
+    /// 只有在 buffer usage 包含 SHADER_DEVICE_ADDRESS 时才有值。
     device_addr: Option<vk::DeviceAddress>,
 
     debug_name: String,
-
-    _usage: vk::BufferUsageFlags,
 }
 impl DebugType for GfxBuffer {
     fn debug_type_name() -> &'static str {
@@ -47,25 +45,29 @@ impl Drop for GfxBuffer {
 }
 // 初始化与销毁
 impl GfxBuffer {
-    /// - align: 当 buffer 处于一个大的 memory block 中时，align 用来指定 buffer 的起始 offset,
-    ///   其实地址的内存对齐，默认对齐到 8 字节
+    /// - align: 当 buffer 处于一个大的 memory block 中时，align 用来指定 buffer 的起始 offset
     /// - 优先使用 device memory
-    /// - mem_map 时映射内存清零，之后的 POD 借用（如 `mapped_slice_ref`）不会读到未定义字节
+    /// - mem_map 时映射内存清零，之后的 POD 借用不会读到未定义字节
     pub fn new(
-        ctx: GfxResourceCtx<'_>,
+        gfx: &Gfx,
         buffer_size: vk::DeviceSize,
         buffer_usage: vk::BufferUsageFlags,
         align: Option<vk::DeviceSize>,
         mem_map: bool,
         name: impl AsRef<str>,
     ) -> Self {
-        Self::new_with_mapping(ctx, buffer_size, buffer_usage, align, mem_map, mem_map, name)
+        Self::new_with_mapping(gfx, buffer_size, buffer_usage, align, mem_map, mem_map, name)
     }
 
     /// 只写映射由调用方先写满实际消费区域；typed slice 与 readback 封装必须选择清零。
     pub(crate) fn new_with_mapping(
-        ctx: GfxResourceCtx<'_>, buffer_size: vk::DeviceSize, buffer_usage: vk::BufferUsageFlags,
-        align: Option<vk::DeviceSize>, mem_map: bool, zero_mapped: bool, name: impl AsRef<str>,
+        gfx: &Gfx,
+        buffer_size: vk::DeviceSize,
+        buffer_usage: vk::BufferUsageFlags,
+        align: Option<vk::DeviceSize>,
+        mem_map: bool,
+        zero_mapped: bool,
+        name: impl AsRef<str>,
     ) -> Self {
         assert!(!zero_mapped || mem_map, "zero initialization requires host mapping");
         assert!(buffer_size > 0, "GfxBuffer size must be nonzero");
@@ -94,7 +96,7 @@ impl GfxBuffer {
         let debug_name = name.as_ref().to_owned();
         let allocation_name = format!("Buffer::{debug_name}");
         let (handle, alloc) = with_vma_debug_name(&alloc_ci, &allocation_name, |alloc_ci| unsafe {
-            ctx.allocator().create_buffer_with_alignment(&buffer_ci, alloc_ci, align).unwrap()
+            gfx.allocator().create_buffer_with_alignment(&buffer_ci, alloc_ci, align).unwrap()
         });
         let mut buffer = Self {
             handle,
@@ -104,11 +106,10 @@ impl GfxBuffer {
             zero_initialized: zero_mapped,
             device_addr: None,
             debug_name,
-            _usage: buffer_usage,
         };
         if mem_map {
             unsafe {
-                let ptr = ctx.allocator().map_memory(buffer.allocation.as_mut().unwrap()).unwrap();
+                let ptr = gfx.allocator().map_memory(buffer.allocation.as_mut().unwrap()).unwrap();
                 buffer.map_ptr = Some(ptr);
                 if zero_mapped {
                     ptr::write_bytes(ptr, 0, buffer_size as usize);
@@ -117,31 +118,31 @@ impl GfxBuffer {
         }
         if buffer_usage.contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS) {
             buffer.device_addr = Some(unsafe {
-                ctx.device().get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(handle))
+                gfx.gfx_device().get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(handle))
             });
         }
-        ctx.device().set_object_debug_name(handle, allocation_name);
+        gfx.gfx_device().set_object_debug_name(handle, allocation_name);
         buffer
     }
 
     #[inline]
-    pub fn new_stage_buffer(ctx: GfxResourceCtx<'_>, size: vk::DeviceSize, debug_name: impl AsRef<str>) -> Self {
-        Self::new_with_mapping(ctx, size, vk::BufferUsageFlags::TRANSFER_SRC, None, true, false, debug_name)
+    pub fn new_stage_buffer(gfx: &Gfx, size: vk::DeviceSize, debug_name: impl AsRef<str>) -> Self {
+        Self::new_with_mapping(gfx, size, vk::BufferUsageFlags::TRANSFER_SRC, None, true, false, debug_name)
     }
 
     #[inline]
-    pub fn new_readback_buffer(ctx: GfxResourceCtx<'_>, size: vk::DeviceSize, debug_name: impl AsRef<str>) -> Self {
-        Self::new(ctx, size, vk::BufferUsageFlags::TRANSFER_DST, None, true, debug_name)
+    pub fn new_readback_buffer(gfx: &Gfx, size: vk::DeviceSize, debug_name: impl AsRef<str>) -> Self {
+        Self::new(gfx, size, vk::BufferUsageFlags::TRANSFER_DST, None, true, debug_name)
     }
 }
 // 销毁
 impl GfxBuffer {
     #[inline]
-    pub fn destroy(mut self, ctx: GfxResourceCtx<'_>, reason: DestroyReason) {
-        self.destroy_mut(ctx, reason);
+    pub fn destroy(mut self, gfx: &Gfx, reason: DestroyReason) {
+        self.destroy_mut(gfx, reason);
     }
 
-    pub fn destroy_mut(&mut self, ctx: GfxResourceCtx<'_>, reason: DestroyReason) {
+    pub fn destroy_mut(&mut self, gfx: &Gfx, reason: DestroyReason) {
         if self.handle.is_null() {
             return;
         }
@@ -150,10 +151,10 @@ impl GfxBuffer {
         let mut allocation = self.allocation.take().expect("live GfxBuffer must own its VMA allocation");
         unsafe {
             if self.map_ptr.take().is_some() {
-                ctx.allocator().unmap_memory(&mut allocation);
+                gfx.allocator().unmap_memory(&mut allocation);
             }
 
-            ctx.allocator().destroy_buffer(self.handle, &mut allocation);
+            gfx.allocator().destroy_buffer(self.handle, &mut allocation);
         }
         self.handle = vk::Buffer::null();
         self.device_addr = None;
@@ -192,21 +193,19 @@ impl GfxBuffer {
     }
 
     #[inline]
-    pub fn flush(&self, ctx: GfxResourceCtx<'_>, offset: vk::DeviceSize, size: vk::DeviceSize) {
-        let allocator = ctx.allocator();
+    pub fn flush(&self, gfx: &Gfx, offset: vk::DeviceSize, size: vk::DeviceSize) {
         let allocation = self.allocation.as_ref().expect("GfxBuffer allocation missing");
-        allocator.flush_allocation(allocation, offset, size).unwrap();
+        gfx.allocator().flush_allocation(allocation, offset, size).unwrap();
     }
 
     #[inline]
-    pub fn invalidate(&self, ctx: GfxResourceCtx<'_>, offset: vk::DeviceSize, size: vk::DeviceSize) {
-        let allocator = ctx.allocator();
+    pub fn invalidate(&self, gfx: &Gfx, offset: vk::DeviceSize, size: vk::DeviceSize) {
         let allocation = self.allocation.as_ref().expect("GfxBuffer allocation missing");
-        allocator.invalidate_allocation(allocation, offset, size).unwrap();
+        gfx.allocator().invalidate_allocation(allocation, offset, size).unwrap();
     }
 
     /// 写入并 flush 已初始化、无隐式 padding 的宿主数据；owner 必须先等待 GPU 停止访问。
-    pub fn transfer_data_by_mmap<T: bytemuck::NoUninit>(&mut self, ctx: GfxResourceCtx<'_>, data: &[T]) {
+    pub fn transfer_data_by_mmap<T: bytemuck::NoUninit>(&mut self, gfx: &Gfx, data: &[T]) {
         let bytes = bytemuck::cast_slice::<T, u8>(data);
         let dst = self.mapped_range_ptr::<u8>(bytes.len());
         if bytes.is_empty() {
@@ -216,19 +215,19 @@ impl GfxBuffer {
             ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
 
             let allocation = self.allocation.as_ref().expect("GfxBuffer allocation missing");
-            ctx.allocator().flush_allocation(allocation, 0, bytes.len() as vk::DeviceSize).unwrap();
+            gfx.allocator().flush_allocation(allocation, 0, bytes.len() as vk::DeviceSize).unwrap();
         }
     }
 
     /// 原地修改一个 POD 值；独占借用只约束 CPU，GPU 完成与 readback invalidate 由 owner 保证。
-    pub fn transfer<T: bytemuck::Pod>(&mut self, ctx: GfxResourceCtx<'_>, trans_func: &dyn Fn(&mut T)) {
+    pub fn transfer<T: bytemuck::Pod>(&mut self, gfx: &Gfx, trans_func: &dyn Fn(&mut T)) {
         assert!(self.zero_initialized, "safe POD borrow requires initialized mapping");
         let ptr = self.mapped_range_ptr::<T>(1);
         unsafe {
             trans_func(&mut *ptr);
         }
         let allocation = self.allocation.as_ref().expect("GfxBuffer allocation missing");
-        ctx.allocator().flush_allocation(allocation, 0, size_of::<T>() as vk::DeviceSize).unwrap();
+        gfx.allocator().flush_allocation(allocation, 0, size_of::<T>() as vk::DeviceSize).unwrap();
     }
 
     /// 只投影当前分配内的非零大小 POD 范围；调用方的借用决定最终引用是否可变。
@@ -242,21 +241,9 @@ impl GfxBuffer {
         ptr
     }
 
-    /// 创建一个临时的 stage buffer，先将数据放入 stage buffer，再 transfer 到
-    /// 自身
-    ///
-    /// sync 表示这个函数是同步等待的，会阻塞运行
-    ///
-    /// # 说明
-    /// * 避免使用这个将 *小块* 数据从内存传到 GPU，推荐使用 cmd transfer
-    /// * 这个应该是用来传输大块数据的
-    pub fn transfer_data_sync(
-        &mut self,
-        resource_ctx: GfxResourceCtx<'_>,
-        immediate_ctx: GfxImmediateCtx<'_>,
-        data: &[impl bytemuck::NoUninit],
-    ) {
-        self.transfer_data_sync2(resource_ctx, immediate_ctx, size_of_val(data) as vk::DeviceSize, |stage| {
+    /// 创建一个临时的 stage buffer，先将数据放入 stage buffer，再 transfer 到自身并同步等待。
+    pub fn transfer_data_sync(&mut self, gfx: &Gfx, data: &[impl bytemuck::NoUninit]) {
+        self.transfer_data_sync2(gfx, size_of_val(data) as vk::DeviceSize, |stage| {
             // NoUninit 保证源字节均已初始化；容量由 staging 创建和上传预检共同约束。
             unsafe {
                 ptr::copy_nonoverlapping(data.as_ptr().cast::<u8>(), stage.mapped_ptr(), size_of_val(data));
@@ -265,12 +252,9 @@ impl GfxBuffer {
     }
 
     /// 同步 staging 上传；回调只填写映射内存，不提交或保留 staging 指针。
-    ///
-    /// sync 表示这个函数是同步等待的，会阻塞运行。
     pub fn transfer_data_sync2(
         &mut self,
-        resource_ctx: GfxResourceCtx<'_>,
-        immediate_ctx: GfxImmediateCtx<'_>,
+        gfx: &Gfx,
         total_size: vk::DeviceSize,
         do_with_stage_buffer: impl FnOnce(&GfxBuffer),
     ) {
@@ -278,12 +262,12 @@ impl GfxBuffer {
         if total_size == 0 {
             return;
         }
-        let stage = Self::new_stage_buffer(resource_ctx, total_size, format!("{}-stage-buffer", self.debug_name));
+        let stage = Self::new_stage_buffer(gfx, total_size, format!("{}-stage-buffer", self.debug_name));
         do_with_stage_buffer(&stage);
         // 非 coherent 内存必须在提交前可见，类型化上传也复用此处唯一的 flush。
-        stage.flush(resource_ctx, 0, total_size);
+        stage.flush(gfx, 0, total_size);
 
-        immediate_ctx.one_time_exec(
+        gfx.one_time_exec(
             |cmd| {
                 cmd.cmd_copy_buffer(
                     &stage,
@@ -296,12 +280,12 @@ impl GfxBuffer {
             },
             format!("{}-transfer-data", self.debug_name),
         );
-        stage.destroy(resource_ctx, DestroyReason::ScopeDrop);
+        stage.destroy(gfx, DestroyReason::ScopeDrop);
     }
 
     /// 清空 buffer 内容为 0
-    pub fn clear(&mut self, immediate_ctx: GfxImmediateCtx<'_>) {
-        immediate_ctx.one_time_exec(
+    pub fn clear(&mut self, gfx: &Gfx) {
+        gfx.one_time_exec(
             |cmd| {
                 cmd.cmd_fill_buffer(self.vk_buffer(), 0, vk::WHOLE_SIZE, 0);
             },

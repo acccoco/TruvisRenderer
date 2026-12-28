@@ -1,7 +1,7 @@
 # Renderer Shader
 
-`renderer/shader/` 是所有 Renderer 侧 shader 源码和 Renderer Rust binding 的唯一物理根目录。Rust crate 仍按
-`renderer-common`、`renderer-imgui`、`renderer-mode-*` 和 sample 分工，但 shader package 按相同依赖、include roots、增量失效
+`renderer/shader/` 是所有 Renderer 侧 shader 源码和 Renderer Rust binding 的唯一物理根目录。Rust crate 现已收敛为
+`renderer-kit`、`truvis-renderer` 与 sample，但 shader package 按相同依赖、include roots、增量失效
 范围和发布边界组织，不跟随 Rust crate 目录拆散。
 
 ## 目录职责
@@ -25,7 +25,7 @@ renderer/shader/
 
 - `abi/renderer/` 是 Rust / Slang 共享契约，保持 `renderer::render_passes::*` 与
   `renderer::kit::*` namespace；统一聚合入口是 `abi/renderer/mod.slangi`。
-- ImGui backend 虽然属于 Rust crate `renderer-imgui`，现有 GUI ABI 仍保持 `renderer::kit::ui_imgui`；crate 边界不决定 shader namespace。
+- ImGui backend 虽然位于 `renderer-kit::imgui`，现有 GUI ABI 仍保持 `renderer::kit::ui_imgui`；crate 边界不决定 shader namespace。
 - `lib/renderer/` 保存依赖 Renderer ABI/resource 的 RT、SHARC、GBuffer、raster 与环境贴图
   算法，只在 Slang 侧共享，不生成 Rust binding。
 - `lib/sample-shader-toy/` 只对 ShaderToy 可见，不得引用 Engine 或 Renderer。

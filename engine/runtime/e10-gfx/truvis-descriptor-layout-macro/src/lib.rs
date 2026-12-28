@@ -157,9 +157,9 @@ impl BindingField {
         Ok(quote! {
             impl #struct_name {
                 #(
-                    pub fn #methods() -> &'static truvis_descriptor_layout_trait::DescriptorBindingItem {
-                        static ITEM: std::sync::OnceLock<truvis_descriptor_layout_trait::DescriptorBindingItem> = std::sync::OnceLock::new();
-                        ITEM.get_or_init(|| truvis_descriptor_layout_trait::DescriptorBindingItem {
+                    pub fn #methods() -> &'static ::truvis_gfx::descriptors::DescriptorBindingItem {
+                        static ITEM: std::sync::OnceLock<::truvis_gfx::descriptors::DescriptorBindingItem> = std::sync::OnceLock::new();
+                        ITEM.get_or_init(|| ::truvis_gfx::descriptors::DescriptorBindingItem {
                             name: stringify!(#names).trim_matches('_'),
                             binding: #bindings,
                             descriptor_type: #types,
@@ -170,8 +170,8 @@ impl BindingField {
                     }
                 )*
             }
-            impl truvis_descriptor_layout_trait::DescriptorBindingLayout for #struct_name {
-                fn get_shader_bindings() -> Vec<truvis_descriptor_layout_trait::DescriptorBindingItem> {
+            impl ::truvis_gfx::descriptors::DescriptorBindingLayout for #struct_name {
+                fn get_shader_bindings() -> Vec<::truvis_gfx::descriptors::DescriptorBindingItem> {
                     vec![#(*Self::#methods()),*]
                 }
             }

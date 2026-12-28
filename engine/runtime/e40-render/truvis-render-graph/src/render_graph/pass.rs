@@ -3,146 +3,93 @@ use slotmap::SecondaryMap;
 use truvis_gfx::commands::command_buffer::GfxCommandBuffer;
 use truvis_gfx::resources::image::GfxImage;
 use truvis_gfx::resources::image_view::GfxImageView;
-use truvis_render_foundation::handles::{GfxImageHandle, GfxImageViewHandle};
-use truvis_render_foundation::resource_access::GfxResourceAccess;
 
+use crate::image_registry::{GfxImageHandle, GfxImageRegistry, GfxImageViewHandle};
 use crate::render_graph::{RgImageHandle, RgImageState};
 
-/// Pass 执行时的上下文
-///
-/// 提供 Pass 执行所需的资源访问和 cmd
+/// Pass 执行时的上下文，提供物理资源查询与命令缓冲录制入口。
 pub struct RgPassContext<'a> {
-    /// 命令缓冲区
     pub cmd: &'a GfxCommandBuffer,
-
-    /// 资源查询契约（用于获取物理资源）
-    pub resource_manager: &'a dyn GfxResourceAccess,
-
+    pub images: &'a GfxImageRegistry,
     /// 录制前核验后的物理查询表；无 view 的导入保留 None。
     pub(crate) image_handles: &'a SecondaryMap<RgImageHandle, (GfxImageHandle, Option<GfxImageViewHandle>)>,
 }
 
 impl<'a> RgPassContext<'a> {
-    /// 获取 image/view 配对；导入未提供 view 时返回 None。
     #[inline]
     pub fn get_image_and_view_handle(&self, handle: RgImageHandle) -> Option<(GfxImageHandle, GfxImageViewHandle)> {
         let (image, view) = self.image_handles.get(handle)?;
         Some((*image, (*view)?))
     }
 
-    /// 获取图像的 handle
     #[inline]
     pub fn get_image_handle(&self, handle: RgImageHandle) -> Option<GfxImageHandle> {
         self.image_handles.get(handle).map(|(h, _)| *h)
     }
 
-    /// 获取图像的 view handle
     #[inline]
     pub fn get_image_view_handle(&self, handle: RgImageHandle) -> Option<GfxImageViewHandle> {
         self.image_handles.get(handle).and_then(|(_, view)| *view)
     }
 
     #[inline]
+    pub fn get_image(&self, handle: RgImageHandle) -> Option<&GfxImage> {
+        self.images.get_image(self.get_image_handle(handle)?)
+    }
+
+    #[inline]
     pub fn get_image_view(&self, handle: RgImageHandle) -> Option<&GfxImageView> {
-        self.resource_manager.get_image_view(self.get_image_view_handle(handle)?)
+        self.images.get_image_view(self.get_image_view_handle(handle)?)
     }
 
     #[inline]
     pub fn get_image_and_view(&self, handle: RgImageHandle) -> Option<(&GfxImage, &GfxImageView)> {
         let (image_handle, view_handle) = self.get_image_and_view_handle(handle)?;
-        Some((self.resource_manager.get_image(image_handle)?, self.resource_manager.get_image_view(view_handle)?))
+        Some((self.images.get_image(image_handle)?, self.images.get_image_view(view_handle)?))
     }
 }
 
-/// Pass 构建器
-///
-/// 在 Pass 的 Setup 阶段使用，声明 Pass 的资源依赖。
-/// 同一 image 的多次声明必须使用同一 layout，compile 合并全部 stage/access；
-/// pass 内部的命令顺序和写读屏障仍由 pass 自己保证。
+/// Pass 构建器，在 Setup 阶段声明资源读写依赖。
 pub struct RgPassBuilder {
-    /// Pass 名称
     #[allow(dead_code)]
     pub(crate) name: String,
-
-    /// 图像读取列表
     pub(crate) image_reads: Vec<(RgImageHandle, RgImageState)>,
-    /// 图像写入列表
     pub(crate) image_writes: Vec<(RgImageHandle, RgImageState)>,
 }
 
 impl RgPassBuilder {
-    /// 声明读取图像
-    ///
-    /// # 参数
-    /// - `handle`: 要读取的图像句柄
-    /// - `state`: 期望的图像状态（用于自动生成 barrier）
-    ///
-    /// # 返回
-    /// 返回相同的句柄（语义上表示读取后的引用）
     #[inline]
     pub fn read_image(&mut self, handle: RgImageHandle, state: RgImageState) -> RgImageHandle {
         self.image_reads.push((handle, state));
         handle
     }
 
-    /// 声明写入图像
-    ///
-    /// # 参数
-    /// - `handle`: 要写入的图像句柄
-    /// - `state`: 写入时的图像状态
-    ///
-    /// # 返回
-    /// 返回相同的句柄（依赖通过 Pass 顺序确定）
     pub fn write_image(&mut self, handle: RgImageHandle, state: RgImageState) -> RgImageHandle {
         self.image_writes.push((handle, state));
         handle
     }
 
-    /// 声明读写图像（同时读取和写入）
-    ///
-    /// 常用于累积操作（如 RT 累积、后处理）
     pub fn read_write_image(&mut self, handle: RgImageHandle, state: RgImageState) -> RgImageHandle {
         self.read_image(handle, state);
         self.write_image(handle, state)
     }
 }
 
-/// Pass 节点数据，最后会存放于 RenderGraph 内
+/// Pass 节点数据，直接持有 `Box<dyn RgPass + 'a>`。
 pub struct RgPassNode<'a> {
-    /// Pass 名称
     pub name: String,
-
-    /// 图像读取
     pub image_reads: Vec<(RgImageHandle, RgImageState)>,
-    /// 图像写入
     pub image_writes: Vec<(RgImageHandle, RgImageState)>,
-
-    /// 执行回调（类型擦除的 Pass 实现）
-    pub(crate) executor: Box<dyn RgPassExecutor + 'a>,
+    pub(crate) pass: Box<dyn RgPass + 'a>,
 }
 
-/// RgPass trait 定义
-///
-/// 定义渲染图中的一个 Pass
+/// 渲染图中的单个 Pass。
 pub trait RgPass {
-    /// 声明 Pass 的资源依赖
-    ///
-    /// 在此方法中使用 `PassBuilder` 声明读取和写入的资源。
     fn setup(&mut self, builder: &mut RgPassBuilder);
-
-    /// 执行 Pass 的渲染逻辑
-    ///
-    /// 命令缓冲区已经开始录制，直接录制命令即可。
     fn execute(&self, ctx: &RgPassContext<'_>);
 }
 
-/// 基于闭包的 Pass 实现
-///
-/// 允许通过 lambda 快速构造 Pass，无需定义额外的结构体。
-///
-/// # 生命周期
-///
-/// - `'a`: 闭包可以捕获的外部资源的生命周期
+/// 基于闭包的 Pass 实现。
 pub struct RgLambdaPassWrapper<'a, S, E>
 where
     S: FnMut(&mut RgPassBuilder) + 'a,
@@ -158,11 +105,6 @@ where
     S: FnMut(&mut RgPassBuilder) + 'a,
     E: Fn(&RgPassContext<'_>) + 'a,
 {
-    /// 创建新的 LambdaPass
-    ///
-    /// # 参数
-    /// - `setup_fn`: setup 闭包，用于声明资源依赖
-    /// - `execute_fn`: execute 闭包，用于执行渲染逻辑
     pub fn new(setup_fn: S, execute_fn: E) -> Self {
         Self {
             setup_fn,
@@ -183,22 +125,5 @@ where
 
     fn execute(&self, ctx: &RgPassContext<'_>) {
         (self.execute_fn)(ctx);
-    }
-}
-
-/// 类型擦除的 Pass 执行器 trait
-pub(crate) trait RgPassExecutor {
-    /// 执行 Pass
-    fn execute(&self, ctx: &RgPassContext<'_>);
-}
-
-/// 包装用户 Pass 实现的执行器
-pub(crate) struct RgPassWrapper<P: RgPass> {
-    pub pass: P,
-}
-
-impl<P: RgPass> RgPassExecutor for RgPassWrapper<P> {
-    fn execute(&self, ctx: &RgPassContext<'_>) {
-        self.pass.execute(ctx);
     }
 }

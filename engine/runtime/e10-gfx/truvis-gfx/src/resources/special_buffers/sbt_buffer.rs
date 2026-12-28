@@ -3,10 +3,7 @@ use std::ops::{Deref, DerefMut};
 use ash::{vk, vk::Handle};
 
 use crate::{
-    core::debug_messenger::DebugType,
-    gfx::{GfxDeviceCtx, GfxDeviceInfoCtx, GfxResourceCtx},
-    impl_derive_buffer,
-    resources::buffer::GfxBuffer,
+    core::debug_messenger::DebugType, gfx::Gfx, impl_derive_buffer, resources::buffer::GfxBuffer,
 };
 
 pub struct GfxSBTBuffer {
@@ -19,9 +16,9 @@ pub struct GfxSBTBuffer {
 impl_derive_buffer!(GfxSBTBuffer, GfxBuffer, _inner);
 // 初始化与销毁
 impl GfxSBTBuffer {
-    pub fn new(ctx: GfxResourceCtx<'_>, size: vk::DeviceSize, align: vk::DeviceSize, name: impl AsRef<str>) -> Self {
+    pub fn new(gfx: &Gfx, size: vk::DeviceSize, align: vk::DeviceSize, name: impl AsRef<str>) -> Self {
         let inner = GfxBuffer::new_with_mapping(
-            ctx,
+            gfx,
             size,
             vk::BufferUsageFlags::SHADER_BINDING_TABLE_KHR
                 | vk::BufferUsageFlags::TRANSFER_SRC
@@ -41,9 +38,7 @@ impl GfxSBTBuffer {
     }
 
     pub fn from_shader_groups(
-        resource_ctx: GfxResourceCtx<'_>,
-        device_ctx: GfxDeviceCtx<'_>,
-        device_info_ctx: GfxDeviceInfoCtx<'_>,
+        gfx: &Gfx,
         pipeline: vk::Pipeline,
         group_count: u32,
         raygen_group: usize,
@@ -52,7 +47,7 @@ impl GfxSBTBuffer {
         callable_groups: &[usize],
         name: impl AsRef<str>,
     ) -> Self {
-        let rt_pipeline_props = device_info_ctx.rt_pipeline_props();
+        let rt_pipeline_props = gfx.rt_pipeline_props();
         // 先用 DeviceSize 计算完整布局，再约束宿主指针范围，避免 u32 截断后少分配、多拷贝。
         let handle_size = u64::from(rt_pipeline_props.shader_group_handle_size);
         let handle_alignment = u64::from(rt_pipeline_props.shader_group_handle_alignment);
@@ -85,7 +80,7 @@ impl GfxSBTBuffer {
             "SBT exceeds host addressable range"
         );
 
-        let mut sbt_buffer = Self::new(resource_ctx, total_size, base_alignment, name);
+        let mut sbt_buffer = Self::new(gfx, total_size, base_alignment, name);
         let sbt_address = sbt_buffer.device_address();
         assert!(sbt_address != 0 && sbt_address % base_alignment == 0, "SBT base address is null or misaligned");
         sbt_address.checked_add(total_size - 1).expect("SBT device address range overflow");
@@ -95,13 +90,12 @@ impl GfxSBTBuffer {
             sbt_buffer.hit = Self::region(sbt_address, hit_offset, handle_stride, hit_size);
             sbt_buffer.callable = Self::region(sbt_address, callable_offset, handle_stride, callable_size);
 
-            let shader_group_handle_data = unsafe {
-                device_ctx
-                    .device()
-                    .ray_tracing_pipeline()
-                    .get_ray_tracing_shader_group_handles(pipeline, 0, group_count, handle_data_size as usize)
-                    .unwrap()
-            };
+        let shader_group_handle_data = unsafe {
+            gfx.gfx_device()
+                .ray_tracing_pipeline()
+                .get_ray_tracing_shader_group_handles(pipeline, 0, group_count, handle_data_size as usize)
+                .unwrap()
+        };
 
             // SBT 当前只写 shader group handle，不携带 user data；stride 中多出的对齐空间保持未使用。
             let sbt_host_address = sbt_buffer.mapped_ptr();
@@ -135,7 +129,7 @@ impl GfxSBTBuffer {
             );
 
         // shader record 仅使用已写入的 group handle；对齐 padding 不作为 shader 数据读取。
-        sbt_buffer.flush(resource_ctx, 0, sbt_buffer.size());
+        sbt_buffer.flush(gfx, 0, sbt_buffer.size());
         sbt_buffer
     }
 

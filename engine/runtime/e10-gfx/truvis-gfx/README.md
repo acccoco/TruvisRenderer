@@ -13,14 +13,11 @@ Vulkan RHI 抽象层，封装设备、队列、资源、同步与图形/计算/�
 ## Root owner
 
 - `Gfx` 是 Vulkan root owner，由上层显式创建并持有；生产代码不通过全局 singleton 访问 GPU 设备。
-- 默认 `Gfx::new(...)` 同时拥有 Streamline runtime 生命周期：先执行 `slInit`，再通过
+- `Gfx::new(name, extra_instance_ext, enable_streamline)` 按需拥有 Streamline runtime 生命周期：开启时先执行 `slInit`，再通过
   `sl.interposer.dll` 创建 Vulkan entry，最后在 `Gfx::destroy(...)` 释放内部 device child 后、
   销毁 Vulkan device/instance 前执行 `slShutdown`。
-- `Gfx::new_with_entry_source(...)` 是测试或特殊启动路径使用的显式 Vulkan loader 注入入口；
-  它只按传入的 `VulkanEntrySource` 创建 Vulkan root，不自动初始化或持有 Streamline runtime；
-  特殊路径如需 Streamline，须在外层自行保证 `slInit -> Vulkan root -> child resources -> slShutdown`。
-- `Gfx` 负责创建 typed Ctx。所有 child resources 显式销毁后，`Gfx::destroy(...)` 按顺序释放内部
-  command pool / allocator，记录 Streamline 关闭日志并执行 `slShutdown`，再 `GfxCore::destroy`；
+- 所有 child resources 显式销毁后，`Gfx::destroy(...)` 按顺序释放内部 command pool / allocator，
+  必要时执行 `slShutdown`，再 `GfxCore::destroy`。
   `GfxCore` 内部按 messenger、device、instance 顺序销毁，
   `vk_entry` 为最后一个字段，保证 loader 函数表在所有 wrapper 之后 drop。
 - 上层 owner 负责安排销毁顺序，`Gfx` 不隐藏清理仍被外部持有的资源。
@@ -53,11 +50,10 @@ Vulkan RHI 抽象层，封装设备、队列、资源、同步与图形/计算/�
 - pNext、image/buffer info 和 handle 数组只在同步回调内有效；这些检查不证明 handle 有效、image layout
   正确或 GPU 使用已结束。资源 owner 仍负责对象有效期、同步和 descriptor set 身份。
 
-## Ctx 规则
+## API 规则
 - `Gfx::new(...)` 返回由调用方持有的 root owner；生产代码不通过全局 singleton 访问 `Gfx`。
-- `GfxDeviceCtx`、`GfxResourceCtx`、`GfxQueueCtx`、`GfxSurfaceCtx`、`GfxDeviceInfoCtx`、`GfxImmediateCtx` 只暴露当前能力需要的 Vulkan 依赖。
-- 上层创建、提交、查询或销毁资源时，应传入最窄的 typed Ctx，避免把完整 `&Gfx` 或长期引用存进资源对象。
-- `GfxDeviceInfoCtx::max_ray_dispatch_width` 从已缓存属性计算 `[width, 1, 1]` 光追派发上限，
+- 资源创建、提交、查询和销毁直接接收 `&Gfx`（不再拆分 6 个 `Gfx*Ctx` 包装结构体），`GfxGraphicsPipeline` 独占 `vk::PipelineLayout`，并内置 `GfxRtPipeline` 与 `truvis_gfx::descriptors::DescriptorBinding` 重导出。
+- `Gfx::max_ray_dispatch_width` 从已缓存属性计算 `[width, 1, 1]` 光追派发上限，
   同时约束 X 维度和总 invocation 数；多维派发仍须检查各维与总乘积，不能直接套用该单维上限。
 
 ## Vulkan 诊断回调
@@ -113,7 +109,7 @@ wait，不能由 CPU 完成查询替代，也不能替代 RenderGraph 的布局/
 - command pool 销毁后以 null handle 表示失效，重复 destroy 无操作，handle/reset/free 拒绝失效 pool。
   批量 free 先验证 command 的 pool/device 来源及同批唯一性；owner 仍负责 GPU 完成及撤销所有 alias。
   command wrapper 的 Clone 用于 FIF 集中回收和跨帧复用，不延长 native command/pool/device 生命周期。
-- begin 先校验标签再进入录制状态。`GfxImmediateCtx::one_time_exec` 顺序执行 分配 → begin → 录制 →
+- begin 先校验标签再进入录制状态。`Gfx::one_time_exec` 顺序执行 分配 → begin → 录制 →
   end → submit → wait_idle → free；闭包只录制，不自行提交/free 或让 command alias 逃逸。
   返回值和闭包持有资源的显式销毁仍归各自 owner。
 - 同步 buffer 上传（`transfer_data_sync` / `transfer_data_sync2`）共用一条 staging 路径：检查容量，
@@ -133,7 +129,7 @@ wait，不能由 CPU 完成查询替代，也不能替代 RenderGraph 的布局/
 - VMA-backed buffer/image 创建使用 `resources::vma_debug::with_vma_debug_name` 写入 copied allocation user data。调用点不应直接设置裸 `user_data` 指针。
 - buffer/image/view/semaphore 的 `destroy` 先记录 trace 日志，再释放 native 对象；buffer 的 device address
   和容量随 destroy 失效。special buffer 复用底层 buffer 的 debug naming。
-- `GfxAccelerationScratchBuffer` 按设备的 `minAccelerationStructureScratchOffsetAlignment` 分配；BLAS/TLAS 不能依赖普通 buffer 默认对齐或 VMA 分配顺序碰巧满足地址要求。该只读对齐值由 `GfxResourceCtx` 传入，scratch 的释放时机仍由 build owner 决定。
+- `GfxAccelerationScratchBuffer` 按设备的 `minAccelerationStructureScratchOffsetAlignment` 分配；BLAS/TLAS 不能依赖普通 buffer 默认对齐或 VMA 分配顺序碰巧满足地址要求。该只读对齐值直接从 `&Gfx` 读取，scratch 的释放时机仍由 build owner 决定。
 - `new_blas_for_build` 只分配 AS storage 与 scratch，不提交 GPU 工作；同步 BLAS build 复用它完成尺寸查询与分配。
   BLAS geometry 数量在投影前检查 u32 和设备上限，并限制所有 geometry 的 primitive 总数；TLAS 在上传前
   检查非空、u32 和设备 instance 上限。限制借用 root 已查询的物理设备属性；空场景由上层撤销 TLAS。

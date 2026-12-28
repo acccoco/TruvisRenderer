@@ -1,7 +1,7 @@
 # truvis-asset
 
-本 crate 定义共享资产身份、CPU 数据与后台加载任务。文件读取、纹理解码和 scene 导入由后台执行；
-Runtime 的 `AssetImports` 在 update 边界将结果应用到 `AssetSystem`，并交付给上层场景初始化逻辑。
+本 crate 定义共享资产身份、纯 CPU `AssetRegistry`、`AssetImports` 与后台加载任务。文件读取、纹理解码和 scene 导入由后台执行；
+`AssetImports`（`src/imports.rs`）在 update 边界将结果登记到 `AssetRegistry`（`src/registry.rs`），并交付给上层场景初始化逻辑。
 
 ## 组件与边界
 
@@ -9,7 +9,7 @@ Runtime 的 `AssetImports` 在 update 边界将结果应用到 `AssetSystem`，�
 - worker 持有线程池和 channel，按原键返回 `LoadResult`。仅 `AssetImports` 持有在途表，在 update 取走对应项并处理成功或失败。
 - [prefab.rs](src/prefab.rs) 定义 `ImportedModel` 的局部引用和 `PrefabData` 的共享资产绑定。
   一个 glTF mesh 对应一份 `MeshData`，primitive 与 Submesh、材质槽按顺序一一对应。FBX 每个扁平实例成为一个根节点。
-- 长期身份由 Runtime 的 `AssetSystem` 分配。模型和纹理分别用 `LoadState<PrefabData>` 与 `LoadState<TextureData>` 保存结果。
+- 长期身份由 `AssetRegistry` 分配。模型和纹理分别用 `LoadState<PrefabData>` 与 `LoadState<TextureData>` 保存结果。
   模板就绪只要求可放入 World，纹理解码和 GPU 上传可以随后完成。
 
 worker 在完整 task 入口捕获可展开的 Rust panic（包括任务诊断），转为对应失败结果；

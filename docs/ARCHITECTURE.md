@@ -14,8 +14,8 @@ app ──> renderer ──> engine
 
 ## 三层职责
 
-- `engine/`：通用 Runtime、`RenderLoop`、`RenderThread`、RenderGraph、`GameWorld`、`BaseSceneServices`（按能力声明启停 `GpuScene` / `TLAS` / `GpuSkyStore`）、Vulkan RHI、窗口宿主及 shader 基础设施。Engine 不知道具体渲染模式、Renderer 或 Tauri。
-- `renderer/`：多渲染模式实现（`renderer/modes/*`）、公用契约与后处理/拾取/描边基础设施（`renderer-common`）、宿主 `TruvisRenderer`、sample Renderer、shader 和 `RendererClient` 接口。Truvis 与 Cornell App 共用完整的 `TruvisRenderer`。
+- `engine/`：通用 Runtime、`RenderLoop`、`RenderThread`（归属 `truvis-render-loop`）、RenderGraph（含 `FrameLabel` / `GfxImageRegistry`）、纯 CPU `AssetRegistry`/`AssetImports`、`GameWorld`、`BaseSceneServices`（按能力声明启停 `GpuScene` / `TLAS` / `GpuSkyStore`）、Vulkan RHI（单一 `&Gfx` API）、窗口宿主及 shader 基础设施。Engine 不知道具体渲染模式、Renderer 或 Tauri。
+- `renderer/`：共享工具箱 `renderer-kit`（相机/输入/拾取契约/`ComputePass`/`ImGuiRenderer`）、单一产品渲染器 `truvis-renderer`（内聚 `ActiveRenderMode` 静态枚举 `RealtimeRt`/`Raster`/`OfflinePt`、`Dlss`、`SharedPostProcess`、拾取与描边）、sample Renderer、shader 和 `RendererClient` 接口。Truvis 与 Cornell App 共用完整的 `TruvisRenderer`。
 - `app/`：Tauri Editor 与 standalone sample 的启动壳、Editor 与 Automation 的协议和通信端点，以及可注入 Renderer、运行在 RenderThread 上的产品业务 Client。Tauri `invoke/emit/AppHandle`、dialog、WebView、capabilities 和 timeout 只存在 App 主线程。
 
 ## 设计文档
@@ -55,16 +55,15 @@ app ──> renderer ──> engine
 - [`renderer/shader/README.md`](../renderer/shader/README.md)：Renderer shader package、ABI 和 binding owner。
 - [`app/README.md`](../app/README.md)：Tauri 和 standalone 启动壳。
 - [`app/editor/README.md`](../app/editor/README.md)：Web Editor 构建与 Tauri transport。
-- [`truvis-render-thread/README.md`](../engine/runtime/e60-platform/truvis-render-thread/README.md)：渲染线程宿主。
+- [`truvis-render-loop/README.md`](../engine/runtime/e50-render-loop/truvis-render-loop/README.md)：`RenderLoop`、`Renderer` trait 与渲染线程宿主。
 - [`truvis-winit-host/README.md`](../engine/runtime/e60-platform/truvis-winit-host/README.md)：standalone 和 embedded winit 宿主。
 
 ## 全局约束
 
-- `RenderRuntime` 聚合 `Gfx`、`GameWorld`、`BaseSceneServices`（按激活模式声明的 `BaseCapabilities` 启停 GPU Scene、TLAS、实例运动历史与天空重要性分布）、共享 `AssetSystem`、`AssetImports`、资源/绑定/计时 owner、present、command 和同步资源。
-- Renderer 与渲染模式只通过当前 phase 的窄 Ctx 使用 Runtime 能力；App RenderThread Client 通过 `RendererClient` 在 init/update 借用场景、资产和导入入口。
-- `TruvisRenderer` 同一时刻只激活一个 `RenderMode`（默认实时光追，可通过 `--mode` / `TRUVIS_RENDER_MODE` / UI 热切换）；各模式自管 `ModeRenderWorld`、内部 buffer 与拾取方式，公用 `SharedPostProcessSubsystem`、`SelectionOutlineSubsystem` 与呈现编排。
-- `SubsystemLifecycle` 只约束 init/resize/shutdown，controller 不实现该 trait。
-- `AssetImports` 把后台导入结果登记到共享 `AssetSystem`。`GameWorld` 只在放入时借用 Prefab，独立持有可编辑节点和绑定。`RenderWorld` 从节点派生 GPU scene。
+- `RenderRuntime` 聚合 `Gfx`、`GameWorld`、`BaseSceneServices`（按激活模式声明的 `BaseCapabilities` 启停 GPU Scene、TLAS、实例运动历史与天空重要性分布）、纯 CPU `AssetRegistry`、`AssetImports`、GPU 镜像 `GpuAssetSystem`、资源/绑定/计时 owner、present、command 和同步资源。
+- Renderer 与渲染模式只通过 6 个阶段 context（`GpuResourceCtx` / `RenderInitCtx` / `RenderReconfigureCtx` / `RenderUpdateCtx` / `RenderPrepareCtx` / `RenderFrameCtx`）使用 Runtime 能力；App RenderThread Client 通过 `RendererClient` 在 init/update 借用场景、资产和导入入口。
+- `TruvisRenderer` 使用静态 `ActiveRenderMode` 枚举（`RealtimeRt` / `Raster` / `OfflinePt`，默认实时光追，可通过 CLI `--mode` 或 UI 热切换，无环境变量/别名兼容），统一把参数保存在 `TruvisRendererSettings`，并共用 `SharedPostProcess`、`SelectionOutline` 与 `ViewportOverlay`。
+- `AssetImports` 把后台导入结果登记到纯 CPU `AssetRegistry`；`GpuAssetSystem` 以 `SecondaryMap` 单向镜像到 GPU。`GameWorld` 只在放入时借用 Prefab，独立持有可编辑节点、纯 CPU 灯光与绑定。`BaseSceneServices` 从节点派生 GPU scene。
 - Vulkan 对象只在 RenderThread 创建、使用和销毁。
 - 窗口 owner 只有在 RenderThread 完成 Renderer/Runtime/Vulkan 回收后才销毁 child HWND。
 - Shader owner 方向为 `engine <- renderer`，package manifest 是构建期 shader 依赖事实来源。

@@ -3,7 +3,7 @@ use std::hash::Hash;
 use ash::vk;
 use ash::vk::Handle;
 
-use crate::gfx::GfxDeviceCtx;
+use crate::gfx::Gfx;
 
 // Sampler 描述符
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -36,7 +36,7 @@ pub struct GfxSampler {
 }
 // 创建与初始化
 impl GfxSampler {
-    pub fn new(ctx: GfxDeviceCtx<'_>, desc: &GfxSamplerDesc, name: impl AsRef<str>) -> Self {
+    pub fn new(gfx: &Gfx, desc: &GfxSamplerDesc, name: impl AsRef<str>) -> Self {
         let debug_name = name.as_ref().to_owned();
         let mut create_info = vk::SamplerCreateInfo::default()
             .mag_filter(desc.mag_filter)
@@ -62,7 +62,7 @@ impl GfxSampler {
             create_info = create_info.compare_enable(false);
         }
 
-        let gfx_device = ctx.device();
+        let gfx_device = gfx.gfx_device();
         let handle = unsafe { gfx_device.create_sampler(&create_info, None).expect("Failed to create sampler") };
         gfx_device.set_object_debug_name(handle, &debug_name);
         Self { handle, debug_name }
@@ -75,12 +75,12 @@ impl GfxSampler {
         self.handle
     }
 
-    pub fn destroy(mut self, ctx: GfxDeviceCtx<'_>) {
+    pub fn destroy(mut self, gfx: &Gfx) {
         if self.handle.is_null() {
             return;
         }
         unsafe {
-            ctx.device().destroy_sampler(self.handle, None);
+            gfx.gfx_device().destroy_sampler(self.handle, None);
         }
         self.handle = vk::Sampler::null();
     }

@@ -2,10 +2,9 @@ use renderer_kit::camera::Camera;
 use truvis_asset::handle::{MeshAssetHandle, PrefabAssetHandle};
 use truvis_asset::material::{CoverageMode, MaterialClass, MaterialData};
 use truvis_asset::procedural_mesh::ProceduralMeshKind;
+use truvis_asset::{AssetImports, AssetRegistry};
 use truvis_path::TruvisPath;
-use truvis_render_runtime::assets::{AssetImports, AssetSystem};
-use truvis_shader_binding::gpu;
-use truvis_world::GameWorld;
+use truvis_world::{AreaLight, GameWorld, PointLight, SpotLight};
 
 use super::MaterialSamples;
 
@@ -31,7 +30,7 @@ impl SponzaScene {
 
     pub(super) fn initialize(
         world: &mut GameWorld,
-        assets: &mut AssetSystem,
+        assets: &mut AssetRegistry,
         imports: &mut AssetImports,
         camera: &mut Camera,
     ) -> PrefabAssetHandle {
@@ -47,7 +46,7 @@ impl SponzaScene {
         imports.load_prefab(assets, TruvisPath::assets(Self::IMPORT_PATH)).expect("invalid preset path")
     }
 
-    fn spawn_material_test_cubes(world: &mut GameWorld, assets: &mut AssetSystem, samples: &MaterialSamples) {
+    fn spawn_material_test_cubes(world: &mut GameWorld, assets: &mut AssetRegistry, samples: &MaterialSamples) {
         let cube_mesh =
             assets.register_mesh(ProceduralMeshKind::Cube.mesh_data()).expect("failed to register procedural cube mesh");
         let centers = [
@@ -73,7 +72,7 @@ impl SponzaScene {
         Self::spawn_emissive_cube_matrix(world, assets, cube_mesh);
     }
 
-    fn spawn_emissive_cube_matrix(world: &mut GameWorld, assets: &mut AssetSystem, cube_mesh: MeshAssetHandle) {
+    fn spawn_emissive_cube_matrix(world: &mut GameWorld, assets: &mut AssetRegistry, cube_mesh: MeshAssetHandle) {
         let palette_specs = [
             ("warm-amber", glam::vec4(1.0, 0.72, 0.32, 1.0), glam::vec3(4.8, 2.7, 0.8) * 5.0),
             ("rose", glam::vec4(1.0, 0.36, 0.54, 1.0), glam::vec3(4.2, 0.9, 1.8) * 5.0),
@@ -127,59 +126,57 @@ impl SponzaScene {
     }
 
     fn register_lighting(world: &mut GameWorld) {
-        world.register_point_light(gpu::engine::light::PointLight {
-            pos: glam::vec3(-8.0, 0.5, 4.0).into(),
-            color: (glam::vec3(1.0, 0.0, 0.0) * 5000.0).into(),
-            _pos_padding: Default::default(),
-            _color_padding: Default::default(),
-        }).expect("invalid built-in point light");
-        world.register_point_light(gpu::engine::light::PointLight {
-            pos: glam::vec3(-1.0, 0.5, 4.0).into(),
-            color: (glam::vec3(0.0, 1.0, 0.0) * 5000.0).into(),
-            _pos_padding: Default::default(),
-            _color_padding: Default::default(),
-        }).expect("invalid built-in point light");
-        world.register_point_light(gpu::engine::light::PointLight {
-            pos: glam::vec3(6.0, 0.5, 4.0).into(),
-            color: (glam::vec3(0.0, 0.0, 1.0) * 5000.0).into(),
-            _pos_padding: Default::default(),
-            _color_padding: Default::default(),
-        }).expect("invalid built-in point light");
-        world.register_spot_light(gpu::engine::light::SpotLight {
-            pos: glam::vec3(-4.5, 1.0, 4.0).into(),
-            inner_angle: 30.0_f32.to_radians(),
-            color: (glam::vec3(1.0, 1.0, 0.0) * 9000.0).into(),
-            outer_angle: 60.0_f32.to_radians(),
-            dir: glam::vec3(0.0, -1.0, 0.0).into(),
-            _dir_padding: Default::default(),
-        }).expect("invalid built-in spot light");
-        world.register_spot_light(gpu::engine::light::SpotLight {
-            pos: glam::vec3(2.5, 1.0, 4.0).into(),
-            inner_angle: 30.0_f32.to_radians(),
-            color: (glam::vec3(0.0, 1.0, 1.0) * 9000.0).into(),
-            outer_angle: 60.0_f32.to_radians(),
-            dir: glam::vec3(0.0, -1.0, 0.0).into(),
-            _dir_padding: Default::default(),
-        }).expect("invalid built-in spot light");
-        world.register_area_light(gpu::engine::light::AreaLight {
-            center: glam::vec3(-1.0, 2.0, 4.0).into(),
-            half_u: glam::vec3(0.7, 0.0, 0.0).into(),
-            half_v: glam::vec3(0.0, 0.0, 0.18).into(),
-            radiance: (glam::vec3(1.0, 0.16, 0.12) * 10.0).into(),
-            _center_padding: Default::default(),
-            _half_u_padding: Default::default(),
-            _half_v_padding: Default::default(),
-            _radiance_padding: Default::default(),
-        }).expect("invalid built-in area light");
-        world.register_area_light(gpu::engine::light::AreaLight {
-            center: glam::vec3(6.0, 2.0, 4.0).into(),
-            half_u: glam::vec3(0.26, 0.0, 0.0).into(),
-            half_v: glam::vec3(0.0, 0.0, 0.26).into(),
-            radiance: (glam::vec3(0.12, 0.16, 1.0) * 10.0).into(),
-            _center_padding: Default::default(),
-            _half_u_padding: Default::default(),
-            _half_v_padding: Default::default(),
-            _radiance_padding: Default::default(),
-        }).expect("invalid built-in area light");
+        world
+            .register_point_light(PointLight {
+                pos: glam::vec3(-8.0, 0.5, 4.0),
+                color: glam::vec3(1.0, 0.0, 0.0) * 5000.0,
+            })
+            .expect("invalid built-in point light");
+        world
+            .register_point_light(PointLight {
+                pos: glam::vec3(-1.0, 0.5, 4.0),
+                color: glam::vec3(0.0, 1.0, 0.0) * 5000.0,
+            })
+            .expect("invalid built-in point light");
+        world
+            .register_point_light(PointLight {
+                pos: glam::vec3(6.0, 0.5, 4.0),
+                color: glam::vec3(0.0, 0.0, 1.0) * 5000.0,
+            })
+            .expect("invalid built-in point light");
+        world
+            .register_spot_light(SpotLight {
+                pos: glam::vec3(-4.5, 1.0, 4.0),
+                inner_angle: 30.0_f32.to_radians(),
+                color: glam::vec3(1.0, 1.0, 0.0) * 9000.0,
+                outer_angle: 60.0_f32.to_radians(),
+                dir: glam::vec3(0.0, -1.0, 0.0),
+            })
+            .expect("invalid built-in spot light");
+        world
+            .register_spot_light(SpotLight {
+                pos: glam::vec3(2.5, 1.0, 4.0),
+                inner_angle: 30.0_f32.to_radians(),
+                color: glam::vec3(0.0, 1.0, 1.0) * 9000.0,
+                outer_angle: 60.0_f32.to_radians(),
+                dir: glam::vec3(0.0, -1.0, 0.0),
+            })
+            .expect("invalid built-in spot light");
+        world
+            .register_area_light(AreaLight {
+                center: glam::vec3(-1.0, 2.0, 4.0),
+                half_u: glam::vec3(0.7, 0.0, 0.0),
+                half_v: glam::vec3(0.0, 0.0, 0.18),
+                radiance: glam::vec3(1.0, 0.16, 0.12) * 10.0,
+            })
+            .expect("invalid built-in area light");
+        world
+            .register_area_light(AreaLight {
+                center: glam::vec3(6.0, 2.0, 4.0),
+                half_u: glam::vec3(0.26, 0.0, 0.0),
+                half_v: glam::vec3(0.0, 0.0, 0.26),
+                radiance: glam::vec3(0.12, 0.16, 1.0) * 10.0,
+            })
+            .expect("invalid built-in area light");
     }
 }

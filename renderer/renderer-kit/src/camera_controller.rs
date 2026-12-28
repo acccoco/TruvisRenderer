@@ -4,36 +4,48 @@ use crate::camera::Camera;
 use crate::input_state::InputState;
 use crate::picking::{PickRay, PickResult};
 
-pub struct CameraController {
-    camera: Camera,
-    pending_pivot_raycast: Option<PivotRayCastRequest>,
-    active_pivot_orbit: Option<PivotOrbitState>,
-    pending_drag_pan_raycast: Option<DragPanRayCastRequest>,
-    active_drag_pan: Option<DragPanState>,
-    active_middle_button_mode: Option<MiddleButtonMode>,
-    pending_wheel_zoom_raycast: Option<WheelZoomRayCastRequest>,
-    active_wheel_zoom: Option<WheelZoomState>,
+/// 互斥的相机交互手势状态机（替代原 7 个并列 `Option` 字段）。
+enum CameraGesture {
+    Idle,
+    PendingPivotOrbit(PivotRayCastRequest),
+    PivotOrbit {
+        pivot_ws: glam::Vec3,
+        anchor_screen_pos: glam::Vec2,
+        distance: f32,
+    },
+    PendingDragPan(DragPanRayCastRequest),
+    DragPan {
+        anchor_ws: glam::Vec3,
+        distance: f32,
+    },
+    PendingWheelZoom(WheelZoomRayCastRequest),
+    WheelZoom {
+        anchor_ws: glam::Vec3,
+        anchor_screen_pos: glam::Vec2,
+        idle_time_s: f32,
+    },
 }
 
-/// 中键按下后交给激活渲染模式执行的 pivot 表面点查询。
+pub struct CameraController {
+    camera: Camera,
+    gesture: CameraGesture,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct PivotRayCastRequest {
     pub ray: PickRay,
     pub uv_norm: [f32; 2],
     anchor_screen_pos: glam::Vec2,
     viewport_size: glam::Vec2,
-    /// 等待异步回读期间累加的鼠标位移，保证 1 帧异步延迟下旋转手感不丢帧。
     pending_mouse_delta: [f64; 2],
 }
 
-/// Shift + 中键按下后交给激活渲染模式执行的拖拽锚点查询。
 #[derive(Clone, Copy, Debug)]
 pub struct DragPanRayCastRequest {
     pub ray: PickRay,
     pub uv_norm: [f32; 2],
 }
 
-/// 滚轮连续缩放开始时交给激活渲染模式执行的锚点查询。
 #[derive(Clone, Copy, Debug)]
 pub struct WheelZoomRayCastRequest {
     pub ray: PickRay,
@@ -44,40 +56,11 @@ pub struct WheelZoomRayCastRequest {
     pending_wheel_delta: f32,
 }
 
-struct PivotOrbitState {
-    pivot_ws: glam::Vec3,
-    anchor_screen_pos: glam::Vec2,
-    distance: f32,
-}
-
-struct DragPanState {
-    anchor_ws: glam::Vec3,
-    distance: f32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MiddleButtonMode {
-    PivotOrbit,
-    DragPan,
-}
-
-struct WheelZoomState {
-    anchor_ws: glam::Vec3,
-    anchor_screen_pos: glam::Vec2,
-    idle_time_s: f32,
-}
-
 impl Default for CameraController {
     fn default() -> Self {
         Self {
             camera: Camera::default(),
-            pending_pivot_raycast: None,
-            active_pivot_orbit: None,
-            pending_drag_pan_raycast: None,
-            active_drag_pan: None,
-            active_middle_button_mode: None,
-            pending_wheel_zoom_raycast: None,
-            active_wheel_zoom: None,
+            gesture: CameraGesture::Idle,
         }
     }
 }
@@ -85,7 +68,6 @@ impl Default for CameraController {
 impl CameraController {
     const ROTATE_SENSITIVITY_DIVISOR: f32 = 7.0;
     const MOVE_SPEED: f32 = 3.2;
-    /// screen ray 的有限拾取范围，单位 m；它独立于 camera near 和 RT secondary offset。
     const SCREEN_RAY_T_MAX: f32 = 1000.0;
     const WHEEL_ZOOM_IDLE_RESET_S: f32 = 0.15;
     const WHEEL_ZOOM_DISTANCE_SCALE_PER_DELTA: f32 = 0.15;
@@ -100,22 +82,35 @@ impl CameraController {
         &mut self.camera
     }
 
-    /// 失焦、窗口 resize 或交互取消时撤销全部导航请求与锚点，不改写相机位置和朝向。
     pub fn cancel_interaction(&mut self) {
-        self.clear_middle_button_control();
-        self.clear_wheel_zoom();
+        self.gesture = CameraGesture::Idle;
     }
 
     pub fn take_pending_pivot_raycast(&mut self) -> Option<PivotRayCastRequest> {
-        self.pending_pivot_raycast.take()
+        if let CameraGesture::PendingPivotOrbit(req) = self.gesture {
+            self.gesture = CameraGesture::Idle;
+            Some(req)
+        } else {
+            None
+        }
     }
 
     pub fn take_pending_drag_pan_raycast(&mut self) -> Option<DragPanRayCastRequest> {
-        self.pending_drag_pan_raycast.take()
+        if let CameraGesture::PendingDragPan(req) = self.gesture {
+            self.gesture = CameraGesture::Idle;
+            Some(req)
+        } else {
+            None
+        }
     }
 
     pub fn take_pending_wheel_zoom_raycast(&mut self) -> Option<WheelZoomRayCastRequest> {
-        self.pending_wheel_zoom_raycast.take()
+        if let CameraGesture::PendingWheelZoom(req) = self.gesture {
+            self.gesture = CameraGesture::Idle;
+            Some(req)
+        } else {
+            None
+        }
     }
 
     pub fn finish_pivot_raycast(&mut self, request: PivotRayCastRequest, result: Result<PickResult, String>) {
@@ -123,27 +118,27 @@ impl CameraController {
             Ok(PickResult::Hit(hit)) => {
                 let distance = (hit.position_ws - request.ray.origin_ws).length();
                 if hit.position_ws.is_finite() && distance.is_finite() && distance > self.camera.near.max(0.00001) {
-                    self.active_pivot_orbit = Some(PivotOrbitState {
+                    self.gesture = CameraGesture::PivotOrbit {
                         pivot_ws: hit.position_ws,
                         anchor_screen_pos: request.anchor_screen_pos,
                         distance,
-                    });
+                    };
                     if request.pending_mouse_delta[0] != 0.0 || request.pending_mouse_delta[1] != 0.0 {
                         self.rotate_camera(request.pending_mouse_delta);
-                        if let Some(dir) = self.camera.screen_ray_direction(request.anchor_screen_pos, request.viewport_size) {
+                        if let Some(dir) =
+                            self.camera.screen_ray_direction(request.anchor_screen_pos, request.viewport_size)
+                        {
                             self.camera.position = hit.position_ws - dir * distance;
                         }
                     }
                 } else {
-                    self.active_pivot_orbit = None;
+                    self.gesture = CameraGesture::Idle;
                 }
             }
-            Ok(PickResult::Miss) => {
-                self.active_pivot_orbit = None;
-            }
+            Ok(PickResult::Miss) => self.gesture = CameraGesture::Idle,
             Err(err) => {
                 log::warn!("pivot orbit pick failed: {err}");
-                self.active_pivot_orbit = None;
+                self.gesture = CameraGesture::Idle;
             }
         }
     }
@@ -153,29 +148,23 @@ impl CameraController {
             Ok(PickResult::Hit(hit)) => {
                 let distance = (hit.position_ws - request.ray.origin_ws).length();
                 if hit.position_ws.is_finite() && distance.is_finite() && distance > self.min_camera_distance() {
-                    self.active_drag_pan = Some(DragPanState {
+                    self.gesture = CameraGesture::DragPan {
                         anchor_ws: hit.position_ws,
                         distance,
-                    });
+                    };
                 } else {
-                    self.active_drag_pan = None;
+                    self.gesture = CameraGesture::Idle;
                 }
             }
-            Ok(PickResult::Miss) => {
-                self.active_drag_pan = None;
-            }
+            Ok(PickResult::Miss) => self.gesture = CameraGesture::Idle,
             Err(err) => {
                 log::warn!("drag pan pick failed: {err}");
-                self.active_drag_pan = None;
+                self.gesture = CameraGesture::Idle;
             }
         }
     }
 
-    pub fn finish_wheel_zoom_raycast(
-        &mut self,
-        request: WheelZoomRayCastRequest,
-        result: Result<PickResult, String>,
-    ) {
+    pub fn finish_wheel_zoom_raycast(&mut self, request: WheelZoomRayCastRequest, result: Result<PickResult, String>) {
         let anchor_ws = match result {
             Ok(PickResult::Hit(hit)) if hit.position_ws.is_finite() => hit.position_ws,
             Ok(PickResult::Hit(_)) | Ok(PickResult::Miss) => request.fallback_anchor_ws,
@@ -187,19 +176,18 @@ impl CameraController {
 
         let distance = (anchor_ws - request.ray.origin_ws).length();
         if !anchor_ws.is_finite() || !distance.is_finite() || distance <= self.min_camera_distance() {
-            self.active_wheel_zoom = None;
+            self.gesture = CameraGesture::Idle;
             return;
         }
 
-        self.active_wheel_zoom = Some(WheelZoomState {
+        self.gesture = CameraGesture::WheelZoom {
             anchor_ws,
             anchor_screen_pos: request.anchor_screen_pos,
             idle_time_s: 0.0,
-        });
+        };
         self.apply_wheel_zoom_delta(request.pending_wheel_delta, request.viewport_size);
     }
 
-    /// 根据窗口物理像素坐标生成世界空间拾取射线。
     pub fn make_screen_raycast(&self, mouse_position: [f64; 2], viewport_size: glam::Vec2) -> Option<PickRay> {
         let screen_pos = glam::vec2(mouse_position[0] as f32, mouse_position[1] as f32);
         let direction_ws = self.camera.screen_ray_direction(screen_pos, viewport_size)?;
@@ -211,7 +199,6 @@ impl CameraController {
         })
     }
 
-    /// 将物理像素位置转换为 [0, 1] 归一化视口坐标。
     pub fn normalized_uv(mouse_position: [f64; 2], viewport_size: glam::Vec2) -> Option<[f32; 2]> {
         if !viewport_size.is_finite() || viewport_size.min_element() <= 0.0 {
             return None;
@@ -223,15 +210,10 @@ impl CameraController {
         (uv[0].is_finite() && uv[1].is_finite()).then_some(uv)
     }
 
-    /// 仅更新键盘与右键控制，不创建或保留需要异步拾取消费的导航查询与锚点。
     pub fn update(&mut self, input_state: &InputState, viewport_size: glam::Vec2, delta_time: std::time::Duration) {
         self.update_impl(input_state, viewport_size, delta_time, false);
     }
 
-    /// 更新相机控制，并允许中键旋转、Shift+中键拖拽和滚轮通过异步拾取查询建立锚点。
-    ///
-    /// 未接入导航 pending raycast 的 Renderer 应继续调用 [`CameraController::update`]，
-    /// 避免产生无人消费的同步查询请求。
     pub fn update_with_wheel_zoom(
         &mut self,
         input_state: &InputState,
@@ -251,7 +233,6 @@ impl CameraController {
         let aspect_ratio = viewport_size.x / viewport_size.y;
         let mouse_position = input_state.mouse_position();
         let mouse_delta = input_state.get_mouse_delta();
-        // 外部输入不可污染持久相机；拒绝整次更新并撤销旧锚点，后续有效输入可重新开始。
         if !viewport_size.is_finite()
             || viewport_size.min_element() <= 0.0
             || !aspect_ratio.is_finite()
@@ -262,25 +243,30 @@ impl CameraController {
             return;
         }
         let delta_time_s = delta_time.as_secs_f32();
-
         self.camera.set_aspect_ratio(aspect_ratio);
 
-        if !raycast_camera_controls_enabled || !input_state.is_middle_button_pressed() {
-            self.clear_middle_button_control();
-        } else {
+        if raycast_camera_controls_enabled && input_state.is_middle_button_pressed() {
             self.update_middle_button_control(input_state, viewport_size);
-            self.clear_wheel_zoom();
             return;
+        }
+        if matches!(
+            self.gesture,
+            CameraGesture::PendingPivotOrbit(_)
+                | CameraGesture::PivotOrbit { .. }
+                | CameraGesture::PendingDragPan(_)
+                | CameraGesture::DragPan { .. }
+        ) {
+            self.gesture = CameraGesture::Idle;
         }
 
         let manual_camera_changed = self.update_manual_camera(input_state, delta_time_s);
         if raycast_camera_controls_enabled {
             if manual_camera_changed {
-                self.clear_wheel_zoom();
+                self.gesture = CameraGesture::Idle;
             }
             self.update_wheel_zoom(input_state, viewport_size, delta_time_s);
         } else {
-            self.clear_wheel_zoom();
+            self.gesture = CameraGesture::Idle;
         }
     }
 
@@ -321,6 +307,130 @@ impl CameraController {
         }
 
         changed
+    }
+
+    fn update_middle_button_control(&mut self, input_state: &InputState, viewport_size: glam::Vec2) {
+        let wants_pan = input_state.is_shift_pressed();
+        if wants_pan {
+            match &self.gesture {
+                CameraGesture::PendingDragPan(_) | CameraGesture::DragPan { .. } => {}
+                _ => {
+                    self.gesture = self
+                        .make_drag_pan_raycast(input_state.mouse_position(), viewport_size)
+                        .map_or(CameraGesture::Idle, CameraGesture::PendingDragPan);
+                }
+            }
+            if let CameraGesture::DragPan { anchor_ws, distance } = self.gesture {
+                let mouse_position = input_state.mouse_position();
+                let screen_pos = glam::vec2(mouse_position[0] as f32, mouse_position[1] as f32);
+                if let Some(direction_ws) = self.camera.screen_ray_direction(screen_pos, viewport_size) {
+                    self.camera.position = anchor_ws - direction_ws * distance;
+                } else {
+                    self.gesture = CameraGesture::Idle;
+                }
+            }
+        } else {
+            match &self.gesture {
+                CameraGesture::PendingPivotOrbit(_) | CameraGesture::PivotOrbit { .. } => {}
+                _ => {
+                    self.gesture = self
+                        .make_pivot_raycast(input_state.mouse_position(), viewport_size)
+                        .map_or(CameraGesture::Idle, CameraGesture::PendingPivotOrbit);
+                }
+            }
+            match &mut self.gesture {
+                CameraGesture::PivotOrbit {
+                    pivot_ws,
+                    anchor_screen_pos,
+                    distance,
+                } => {
+                    let pivot_ws = *pivot_ws;
+                    let anchor_screen_pos = *anchor_screen_pos;
+                    let distance = *distance;
+                    self.rotate_camera(input_state.get_mouse_delta());
+                    if let Some(direction_ws) = self.camera.screen_ray_direction(anchor_screen_pos, viewport_size) {
+                        self.camera.position = pivot_ws - direction_ws * distance;
+                    } else {
+                        self.gesture = CameraGesture::Idle;
+                    }
+                }
+                CameraGesture::PendingPivotOrbit(req) => {
+                    let delta = input_state.get_mouse_delta();
+                    req.pending_mouse_delta[0] += delta[0];
+                    req.pending_mouse_delta[1] += delta[1];
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn update_wheel_zoom(&mut self, input_state: &InputState, viewport_size: glam::Vec2, delta_time_s: f32) {
+        let wheel_delta = input_state.mouse_wheel_delta() as f32;
+        if !wheel_delta.is_finite() {
+            self.gesture = CameraGesture::Idle;
+            return;
+        }
+
+        if wheel_delta.abs() <= f32::EPSILON {
+            if let CameraGesture::WheelZoom { idle_time_s, .. } = &mut self.gesture {
+                *idle_time_s += delta_time_s.max(0.0);
+                if *idle_time_s >= Self::WHEEL_ZOOM_IDLE_RESET_S {
+                    self.gesture = CameraGesture::Idle;
+                }
+            }
+            return;
+        }
+
+        if let CameraGesture::PendingWheelZoom(req) = &mut self.gesture {
+            req.pending_wheel_delta += wheel_delta;
+            return;
+        }
+
+        if matches!(self.gesture, CameraGesture::WheelZoom { .. })
+            && self.apply_wheel_zoom_delta(wheel_delta, viewport_size)
+        {
+            return;
+        }
+
+        self.gesture = self
+            .make_wheel_zoom_raycast(input_state.mouse_position(), viewport_size, wheel_delta)
+            .map_or(CameraGesture::Idle, CameraGesture::PendingWheelZoom);
+    }
+
+    fn apply_wheel_zoom_delta(&mut self, wheel_delta: f32, viewport_size: glam::Vec2) -> bool {
+        if wheel_delta.abs() <= f32::EPSILON {
+            return true;
+        }
+
+        let CameraGesture::WheelZoom {
+            anchor_ws,
+            anchor_screen_pos,
+            ..
+        } = self.gesture
+        else {
+            return false;
+        };
+        let current_distance = (anchor_ws - self.camera.position).length();
+        if !current_distance.is_finite() || current_distance <= self.min_camera_distance() {
+            self.gesture = CameraGesture::Idle;
+            return false;
+        }
+
+        let Some(direction_ws) = self.camera.screen_ray_direction(anchor_screen_pos, viewport_size) else {
+            self.gesture = CameraGesture::Idle;
+            return false;
+        };
+
+        let zoom_exp = (-wheel_delta * Self::WHEEL_ZOOM_DISTANCE_SCALE_PER_DELTA)
+            .clamp(-Self::WHEEL_ZOOM_EXP_LIMIT, Self::WHEEL_ZOOM_EXP_LIMIT);
+        let new_distance =
+            (current_distance * zoom_exp.exp()).clamp(self.min_camera_distance(), Self::SCREEN_RAY_T_MAX);
+        self.camera.position = anchor_ws - direction_ws * new_distance;
+
+        if let CameraGesture::WheelZoom { idle_time_s, .. } = &mut self.gesture {
+            *idle_time_s = 0.0;
+        }
+        true
     }
 
     fn make_pivot_raycast(&self, mouse_position: [f64; 2], viewport_size: glam::Vec2) -> Option<PivotRayCastRequest> {
@@ -370,175 +480,6 @@ impl CameraController {
             fallback_anchor_ws,
             pending_wheel_delta,
         })
-    }
-
-    fn update_middle_button_control(
-        &mut self,
-        input_state: &InputState,
-        viewport_size: glam::Vec2,
-    ) {
-        let desired_mode = if input_state.is_shift_pressed() {
-            MiddleButtonMode::DragPan
-        } else {
-            MiddleButtonMode::PivotOrbit
-        };
-
-        if self.active_middle_button_mode != Some(desired_mode) {
-            self.clear_pivot_orbit();
-            self.clear_drag_pan();
-            self.active_middle_button_mode = Some(desired_mode);
-
-            match desired_mode {
-                MiddleButtonMode::PivotOrbit => {
-                    self.pending_pivot_raycast = self.make_pivot_raycast(input_state.mouse_position(), viewport_size);
-                }
-                MiddleButtonMode::DragPan => {
-                    self.pending_drag_pan_raycast =
-                        self.make_drag_pan_raycast(input_state.mouse_position(), viewport_size);
-                }
-            }
-        }
-
-        match desired_mode {
-            MiddleButtonMode::PivotOrbit => {
-                if self.active_pivot_orbit.is_some() {
-                    self.update_pivot_orbit(input_state, viewport_size);
-                } else if let Some(req) = self.pending_pivot_raycast.as_mut() {
-                    let delta = input_state.get_mouse_delta();
-                    req.pending_mouse_delta[0] += delta[0];
-                    req.pending_mouse_delta[1] += delta[1];
-                }
-            }
-            MiddleButtonMode::DragPan => {
-                if self.active_drag_pan.is_some() {
-                    self.update_drag_pan(input_state, viewport_size);
-                }
-            }
-        }
-    }
-
-    fn update_pivot_orbit(&mut self, input_state: &InputState, viewport_size: glam::Vec2) {
-        let mouse_delta = input_state.get_mouse_delta();
-        self.rotate_camera(mouse_delta);
-
-        let Some(orbit) = self.active_pivot_orbit.as_ref() else {
-            return;
-        };
-        let Some(direction_ws) = self.camera.screen_ray_direction(orbit.anchor_screen_pos, viewport_size) else {
-            self.active_pivot_orbit = None;
-            return;
-        };
-
-        // pivot 是交互锚点。反解相机位置而不是平移 pivot，才能保证锚点屏幕位置不漂移。
-        self.camera.position = orbit.pivot_ws - direction_ws * orbit.distance;
-    }
-
-    fn update_drag_pan(&mut self, input_state: &InputState, viewport_size: glam::Vec2) {
-        let Some(drag_pan) = self.active_drag_pan.as_ref() else {
-            return;
-        };
-        let anchor_ws = drag_pan.anchor_ws;
-        let distance = drag_pan.distance;
-        let mouse_position = input_state.mouse_position();
-        let screen_pos = glam::vec2(mouse_position[0] as f32, mouse_position[1] as f32);
-        let Some(direction_ws) = self.camera.screen_ray_direction(screen_pos, viewport_size) else {
-            self.active_drag_pan = None;
-            return;
-        };
-
-        // 锚点代表拖拽开始时真正命中的场景位置；反解相机位置，保持该点始终位于当前鼠标射线上。
-        self.camera.position = anchor_ws - direction_ws * distance;
-    }
-
-    fn update_wheel_zoom(&mut self, input_state: &InputState, viewport_size: glam::Vec2, delta_time_s: f32) {
-        let wheel_delta = input_state.mouse_wheel_delta() as f32;
-        if !wheel_delta.is_finite() {
-            self.clear_wheel_zoom();
-            return;
-        }
-
-        if wheel_delta.abs() <= f32::EPSILON {
-            self.update_wheel_zoom_idle(delta_time_s);
-            return;
-        }
-
-        if let Some(request) = self.pending_wheel_zoom_raycast.as_mut() {
-            request.pending_wheel_delta += wheel_delta;
-            return;
-        }
-
-        if self.active_wheel_zoom.is_some() && self.apply_wheel_zoom_delta(wheel_delta, viewport_size) {
-            return;
-        }
-
-        self.pending_wheel_zoom_raycast =
-            self.make_wheel_zoom_raycast(input_state.mouse_position(), viewport_size, wheel_delta);
-    }
-
-    fn update_wheel_zoom_idle(&mut self, delta_time_s: f32) {
-        let Some(zoom) = self.active_wheel_zoom.as_mut() else {
-            return;
-        };
-
-        zoom.idle_time_s += delta_time_s.max(0.0);
-        if zoom.idle_time_s >= Self::WHEEL_ZOOM_IDLE_RESET_S {
-            self.active_wheel_zoom = None;
-        }
-    }
-
-    fn apply_wheel_zoom_delta(&mut self, wheel_delta: f32, viewport_size: glam::Vec2) -> bool {
-        if wheel_delta.abs() <= f32::EPSILON {
-            return true;
-        }
-
-        let Some(zoom) = self.active_wheel_zoom.as_ref() else {
-            return false;
-        };
-        let anchor_ws = zoom.anchor_ws;
-        let anchor_screen_pos = zoom.anchor_screen_pos;
-        // 滚轮距离由当前相机与锚点派生，不保存可能在相机移动后失效的副本。
-        let current_distance = (anchor_ws - self.camera.position).length();
-        if !current_distance.is_finite() || current_distance <= self.min_camera_distance() {
-            self.active_wheel_zoom = None;
-            return false;
-        }
-
-        let Some(direction_ws) = self.camera.screen_ray_direction(anchor_screen_pos, viewport_size) else {
-            self.active_wheel_zoom = None;
-            return false;
-        };
-
-        let zoom_exp = (-wheel_delta * Self::WHEEL_ZOOM_DISTANCE_SCALE_PER_DELTA)
-            .clamp(-Self::WHEEL_ZOOM_EXP_LIMIT, Self::WHEEL_ZOOM_EXP_LIMIT);
-        let new_distance =
-            (current_distance * zoom_exp.exp()).clamp(self.min_camera_distance(), Self::SCREEN_RAY_T_MAX);
-        self.camera.position = anchor_ws - direction_ws * new_distance;
-
-        if let Some(zoom) = self.active_wheel_zoom.as_mut() {
-            zoom.idle_time_s = 0.0;
-        }
-        true
-    }
-
-    fn clear_middle_button_control(&mut self) {
-        self.clear_pivot_orbit();
-        self.clear_drag_pan();
-        self.active_middle_button_mode = None;
-    }
-
-    fn clear_pivot_orbit(&mut self) {
-        self.pending_pivot_raycast = None;
-        self.active_pivot_orbit = None;
-    }
-
-    fn clear_drag_pan(&mut self) {
-        self.pending_drag_pan_raycast = None;
-        self.active_drag_pan = None;
-    }
-
-    fn clear_wheel_zoom(&mut self) {
-        self.pending_wheel_zoom_raycast = None;
-        self.active_wheel_zoom = None;
     }
 
     fn min_camera_distance(&self) -> f32 {

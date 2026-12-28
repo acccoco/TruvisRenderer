@@ -5,7 +5,7 @@ use ash::vk;
 use itertools::Itertools;
 
 use crate::core::device::GfxDevice;
-use crate::gfx::GfxDeviceCtx;
+use crate::gfx::Gfx;
 use crate::resources::layout::GfxIndexType;
 use crate::resources::special_buffers::index_buffer::GfxIndexBuffer;
 use crate::utilities::descriptor_cursor::GfxWriteDescriptorSet;
@@ -45,8 +45,8 @@ pub struct GfxCommandBuffer {
 }
 // 创建与初始化
 impl GfxCommandBuffer {
-    pub fn new(ctx: GfxDeviceCtx<'_>, command_pool: &GfxCommandPool, debug_name: &str) -> Self {
-        Self::new_with_device(ctx.device_rc(), command_pool, debug_name)
+    pub fn new(gfx: &Gfx, command_pool: &GfxCommandPool, debug_name: &str) -> Self {
+        Self::new_with_device(gfx.gfx_device_rc(), command_pool, debug_name)
     }
 
     pub(crate) fn new_with_device(gfx_device: Rc<GfxDevice>, command_pool: &GfxCommandPool, debug_name: &str) -> Self {

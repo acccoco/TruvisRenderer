@@ -10,7 +10,7 @@ use winit::window::{Icon, Window, WindowId};
 
 use truvis_render_loop::input_event::InputEvent;
 use truvis_render_loop::renderer::Renderer;
-use truvis_render_thread::{RenderThread, RendererFactory};
+use truvis_render_loop::{RenderThread, RendererFactory};
 
 use crate::input_adapter::WinitInputAdapter;
 use crate::win32::Win32RenderSurface;

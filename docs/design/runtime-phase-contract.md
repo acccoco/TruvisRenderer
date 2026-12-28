@@ -21,16 +21,16 @@ Runtime 不感知 GUI、selection outline、具体 RT subsystem 或 Editor contr
 
 | 阶段 | 责任 | 上层能力 |
 |---|---|---|
-| `init_after_window` | 创建 surface、swapchain 和 present owner | `RenderRuntimeInitCtx` |
+| `init_after_window` | 创建 surface、swapchain 和 present owner | `RenderInitCtx` |
 | `begin_frame` | 时间快照、FIF 等待、命令池重置、延迟释放 | 无公开 ctx |
-| `reconfigure` | 帧间 GPU idle 安全点切换激活模式与底座 `BaseCapabilities` | `RenderRuntimeReconfigureCtx` |
-| `update_phase` | 同步 frame state、获取 present image、应用资产加载完成、提供 `completed_frame_id` | `RenderRuntimeUpdateCtx` |
+| `reconfigure` | 帧间 GPU idle 安全点切换激活模式与底座 `BaseCapabilities` | `RenderReconfigureCtx` |
+| `update_phase` | 同步 frame state、获取 present image、应用资产加载完成、提供 `completed_frame_id` | `RenderUpdateCtx` |
 | `prepare_base` | 同步资产（BLAS 按需）与底座 `BaseSceneServices` | 无直接公开 ctx |
-| `prepare_render_world` | 增量同步激活模式的 `ModeRenderWorld`、上传异步拾取查询、准备公用描边绘制列表 | `RenderRuntimePrepareCtx` |
-| `render_phase` | 提供只读 `BaseSceneView`、present 和 timing 视图 | `RenderRuntimeRenderCtx` |
+| `prepare_render_world` | 增量同步激活模式绘制数据（如 `RasterDrawList`）、上传异步拾取查询、准备公用描边绘制列表 | `RenderPrepareCtx` |
+| `render_phase` | 提供只读 `BaseSceneView`、present 和 timing 视图 | `RenderFrameCtx` |
 | `present` | 提交 present queue | 无公开 ctx |
 | `end_frame` | 推进 frame id 和 FIF label | 无公开 ctx |
-| `shutdown` | Runtime destroy 前释放上层资源 | `RenderRuntimeShutdownCtx` |
+| `shutdown` | Runtime destroy 前释放上层资源 | `GpuResourceCtx` |
 
 `sync_render_extent` 是 update 后的内部尺寸收敛点；若尺寸变化，它先等待 GPU idle，
 再返回 resize context，由 Renderer 重建相关资源。DLSS 配置与 optimal extent 属于 Renderer。
@@ -79,20 +79,12 @@ flowchart LR
     Runtime --> Shutdown["ShutdownCtx\n显式释放"]
 ```
 
-Ctx 的生命周期限制能力可见性，也限制资源借用跨阶段保存。`RenderRuntimeRenderCtx` 不提供 CPU scene 可变访问；`RenderRuntimeRayCastCtx` 不承担一般渲染工作。
+Ctx 的生命周期限制能力可见性，也限制资源借用跨阶段保存。`RenderFrameCtx` 不提供 CPU scene 可变访问；
+资源创建、resize 与显式销毁统一使用 `GpuResourceCtx`（无独立 Init/Resize/Shutdown 包装套壳）。
 
-这里的只读约束针对 CPU scene 与私有 GPU scene owner，不是完整的 Vulkan 权限沙箱。
-Runtime render Ctx 仍提供 device/resource/queue；SubsystemRenderCtx 不转发未使用的
-device/device-info/timeline，但保留资源和队列能力，例如 ImGui 在 prepare_render_data 中扩容并
-写入当前 FIF mesh。init/resize 仍暴露可变 FrameRenderState，能绕过尺寸请求入口；
-保持尺寸收敛顺序目前部分依赖调用契约。进一步裁剪须结合 Renderer 资源使用者复核，
-不能直接删字段或把所有 GPU 分配能力改成不可变就声称安全。
+## 子系统组合
 
-## Subsystem 组合
-
-`SubsystemLifecycle` 只约束 init、resize、shutdown。输入处理、UI frame build、prepare data 和 pass contribution 仍由具体 Renderer 显式调用。
-
-不存在 visitor、动态注册表或由 RenderLoop 自动发现的子系统。这样做是为了让 pass 顺序、资源 owner 和释放顺序可直接阅读。
+GPU 子对象（`SharedPostProcess`、`SelectionOutline`、`ViewportOverlay`、`ImGuiRenderer`、`Dlss` 与各模式）统一采用构造即就绪契约（`new(...) -> Self`、`on_resize(...)`、`destroy(self, ...)`），顶层 Renderer 仅保留单个 `gpu: Option<...>`。不存在 visitor、动态注册表、工厂或由 RenderLoop 自动发现的子系统。
 
 ## 设计不变量
 

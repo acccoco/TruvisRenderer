@@ -1,7 +1,7 @@
 # truvis-world
 
-`GameWorld` 持有节点层级、可选几何绑定、灯光和环境。`NodeHandle` 同时索引节点和独立绑定表。
-资产由上层向 Runtime 登记。World 仅保留共享 Mesh 和 Material 句柄。
+`GameWorld` 持有节点层级、可选几何绑定、纯 CPU `glam::Vec3` 灯光和环境（无 shader-binding 依赖或 `_padding` 字段）。`NodeHandle` 同时索引节点和独立绑定表。
+资产由 `truvis-asset::AssetRegistry` 管理。World 仅保留共享 Mesh 和 Material 句柄。
 
 - [game_world/nodes.rs](src/game_world/nodes.rs) 提供节点创建、Prefab 放入、改名、挂接和卸下 Mesh、变换与删除子树。
   `instantiate` 借用模板并预检所选范围，按原顺序返回新根。`set_mesh` 需要实际 Submesh 数量，调用方先核对资产身份。

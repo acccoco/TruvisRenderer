@@ -1,85 +1,30 @@
-use std::{cell::Cell, convert::identity, ffi::CStr, rc::Rc};
+use std::{convert::identity, ffi::CStr};
 
 use ash::vk;
 use ash::vk::Handle;
 use itertools::Itertools;
 
-use crate::gfx::GfxDeviceCtx;
-use crate::pipelines::shader::GfxShaderModuleCache;
-use crate::{core::debug_messenger::DebugType, pipelines::shader::GfxShaderStageInfo};
+use crate::core::debug_messenger::DebugType;
+use crate::gfx::Gfx;
+use crate::pipelines::shader::{GfxShaderModuleCache, GfxShaderStageInfo};
 
-/// 管线布局封装
-///
-/// 包含描述符集布局和 Push Constants 范围定义。
-pub struct GfxPipelineLayout {
-    handle: Cell<vk::PipelineLayout>,
-}
-impl GfxPipelineLayout {
-    pub fn new(
-        ctx: GfxDeviceCtx<'_>,
-        descriptor_set_layouts: &[vk::DescriptorSetLayout],
-        push_constant_ranges: &[vk::PushConstantRange],
-        debug_name: impl AsRef<str>,
-    ) -> Self {
-        let debug_name = debug_name.as_ref();
-        let pipeline_layout_create_info = vk::PipelineLayoutCreateInfo::default()
-            .set_layouts(descriptor_set_layouts)
-            .push_constant_ranges(push_constant_ranges);
-        let gfx_device = ctx.device();
-        let handle = unsafe { gfx_device.create_pipeline_layout(&pipeline_layout_create_info, None).unwrap() };
-        let layout = GfxPipelineLayout {
-            handle: Cell::new(handle),
-        };
-        gfx_device.set_debug_name(&layout, debug_name);
-        layout
-    }
-
-    #[inline]
-    pub fn handle(&self) -> vk::PipelineLayout {
-        self.handle.get()
-    }
-
-    #[inline]
-    pub fn destroy(&self, ctx: GfxDeviceCtx<'_>) {
-        let handle = self.handle.replace(vk::PipelineLayout::null());
-        if handle.is_null() {
-            return;
-        }
-        unsafe {
-            ctx.device().destroy_pipeline_layout(handle, None);
-        }
-    }
-}
-impl Drop for GfxPipelineLayout {
-    fn drop(&mut self) {
-        debug_assert!(self.handle.get().is_null(), "GfxPipelineLayout dropped without explicit destroy");
-    }
-}
-impl DebugType for GfxPipelineLayout {
-    fn debug_type_name() -> &'static str {
-        "GfxPipelineLayouer"
-    }
-
-    fn vk_handle(&self) -> impl vk::Handle {
-        self.handle()
-    }
-}
-
+/// Graphics pipeline 与其独占的 `vk::PipelineLayout`。
 pub struct GfxGraphicsPipeline {
     pipeline: vk::Pipeline,
-
-    /// 多个 pipeline 共享 layout；最后一个显式销毁的 owner 负责释放 native layout。
-    /// Rc 本身不延长已显式销毁的 native 对象生命周期，外部 owner 仍须遵守 GPU 完成条件。
-    pipeline_layout: Rc<GfxPipelineLayout>,
+    pipeline_layout: vk::PipelineLayout,
 }
 impl GfxGraphicsPipeline {
-    pub fn new(
-        ctx: GfxDeviceCtx<'_>,
-        create_info: &GfxGraphicsPipelineCreateInfo,
-        pipeline_layout: Rc<GfxPipelineLayout>,
-        debug_name: &str,
-    ) -> Self {
-        // dynamic rendering 扩展 需要的 framebuffer 信息
+    pub fn new(gfx: &Gfx, create_info: &GfxGraphicsPipelineCreateInfo, debug_name: impl AsRef<str>) -> Self {
+        let debug_name = debug_name.as_ref();
+        let gfx_device = gfx.gfx_device();
+
+        let layout_ci = vk::PipelineLayoutCreateInfo::default()
+            .set_layouts(&create_info.set_layouts)
+            .push_constant_ranges(&create_info.push_constant_ranges);
+        let pipeline_layout = unsafe { gfx_device.create_pipeline_layout(&layout_ci, None).unwrap() };
+        gfx_device.set_object_debug_name(pipeline_layout, format!("{debug_name}-layout"));
+
+        // dynamic rendering 扩展需要的 framebuffer 信息
         let mut attach_info = vk::PipelineRenderingCreateInfo::default()
             .color_attachment_formats(&create_info.color_attach_formats)
             .depth_attachment_format(create_info.depth_attach_format)
@@ -92,12 +37,11 @@ impl GfxGraphicsPipeline {
             .map(|stage| {
                 vk::PipelineShaderStageCreateInfo::default()
                     .stage(stage.stage)
-                    .module(shader_modules_cache.get_or_load(ctx, stage.path()).handle())
+                    .module(shader_modules_cache.get_or_load(gfx, stage.path()).handle())
                     .name(stage.entry_point)
             })
             .collect_vec();
 
-        // 顶点和 index
         let vertex_input_state_info = vk::PipelineVertexInputStateCreateInfo::default()
             .vertex_binding_descriptions(&create_info.vertex_binding_desc)
             .vertex_attribute_descriptions(&create_info.vertex_attribute_desec);
@@ -106,26 +50,20 @@ impl GfxGraphicsPipeline {
             .topology(create_info.primitive_topology)
             .primitive_restart_enable(false);
 
-        // viewport 和 scissor 具体值由 dynamic 决定，但是数量由该 create info 决定
         let viewport_info = vk::PipelineViewportStateCreateInfo {
             viewport_count: 1,
             scissor_count: 1,
             ..Default::default()
         };
 
-        // MSAA 配置
         let msaa_info = vk::PipelineMultisampleStateCreateInfo::default()
             .sample_shading_enable(create_info.enable_sample_shading)
             .rasterization_samples(create_info.msaa_sample);
 
-        // 混合设置：需要为每个 color attachment 分别指定
         let color_blend_info = create_info.blend_info.attachments(&create_info.color_attach_blend_states);
 
         let dynamic_state_info =
             vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&create_info.dynamic_states);
-
-        // =======================================
-        // === 创建 pipeline
 
         let pipeline_info = vk::GraphicsPipelineCreateInfo::default()
             .stages(&shader_stages_info)
@@ -136,11 +74,10 @@ impl GfxGraphicsPipeline {
             .multisample_state(&msaa_info)
             .color_blend_state(&color_blend_info)
             .depth_stencil_state(&create_info.depth_stencil_info)
-            .layout(pipeline_layout.handle())
+            .layout(pipeline_layout)
             .dynamic_state(&dynamic_state_info)
             .push_next(&mut attach_info);
 
-        let gfx_device = ctx.device();
         let pipeline = unsafe {
             gfx_device
                 .create_graphics_pipelines(vk::PipelineCache::null(), std::slice::from_ref(&pipeline_info), None)
@@ -152,8 +89,7 @@ impl GfxGraphicsPipeline {
         };
 
         gfx_device.set_debug_name(&pipeline, debug_name);
-
-        shader_modules_cache.destroy(ctx);
+        shader_modules_cache.destroy(gfx);
 
         pipeline
     }
@@ -165,26 +101,30 @@ impl GfxGraphicsPipeline {
 
     #[inline]
     pub fn layout(&self) -> vk::PipelineLayout {
-        self.pipeline_layout.handle()
+        self.pipeline_layout
     }
 
     #[inline]
-    pub fn destroy(mut self, ctx: GfxDeviceCtx<'_>) {
-        if self.pipeline.is_null() {
-            return;
+    pub fn destroy(mut self, gfx: &Gfx) {
+        let gfx_device = gfx.gfx_device();
+        if !self.pipeline.is_null() {
+            unsafe {
+                gfx_device.destroy_pipeline(self.pipeline, None);
+            }
+            self.pipeline = vk::Pipeline::null();
         }
-        unsafe {
-            ctx.device().destroy_pipeline(self.pipeline, None);
-        }
-        self.pipeline = vk::Pipeline::null();
-        if Rc::strong_count(&self.pipeline_layout) == 1 {
-            self.pipeline_layout.destroy(ctx);
+        if !self.pipeline_layout.is_null() {
+            unsafe {
+                gfx_device.destroy_pipeline_layout(self.pipeline_layout, None);
+            }
+            self.pipeline_layout = vk::PipelineLayout::null();
         }
     }
 }
 impl Drop for GfxGraphicsPipeline {
     fn drop(&mut self) {
         debug_assert!(self.pipeline.is_null(), "GfxGraphicsPipeline dropped without explicit destroy");
+        debug_assert!(self.pipeline_layout.is_null(), "GfxGraphicsPipeline layout dropped without explicit destroy");
     }
 }
 impl DebugType for GfxGraphicsPipeline {
@@ -198,11 +138,12 @@ impl DebugType for GfxGraphicsPipeline {
 }
 
 pub struct GfxGraphicsPipelineCreateInfo {
-    /// dynamic render 需要的 framebuffer 信息
+    set_layouts: Vec<vk::DescriptorSetLayout>,
+    push_constant_ranges: Vec<vk::PushConstantRange>,
+
+    /// dynamic rendering 需要的 framebuffer 信息
     color_attach_formats: Vec<vk::Format>,
-    /// dynamic render 需要的 framebuffer 信息
     depth_attach_format: vk::Format,
-    /// dynamic render 需要的 framebuffer 信息
     stencil_attach_format: vk::Format,
 
     shader_stages: Vec<GfxShaderStageInfo>,
@@ -227,9 +168,10 @@ pub struct GfxGraphicsPipelineCreateInfo {
 impl Default for GfxGraphicsPipelineCreateInfo {
     fn default() -> Self {
         Self {
-            color_attach_formats: vec![],
+            set_layouts: vec![],
+            push_constant_ranges: vec![],
 
-            // format = undefined 表示不使用这个 attachment
+            color_attach_formats: vec![],
             depth_attach_format: vk::Format::UNDEFINED,
             stencil_attach_format: vk::Format::UNDEFINED,
 
@@ -267,9 +209,25 @@ impl Default for GfxGraphicsPipelineCreateInfo {
         }
     }
 }
-// 构建器
 impl GfxGraphicsPipelineCreateInfo {
-    /// 构建器
+    #[inline]
+    pub fn descriptor_set_layouts(&mut self, layouts: &[vk::DescriptorSetLayout]) -> &mut Self {
+        self.set_layouts = layouts.to_vec();
+        self
+    }
+
+    #[inline]
+    pub fn push_constant_ranges(&mut self, ranges: &[vk::PushConstantRange]) -> &mut Self {
+        self.push_constant_ranges = ranges.to_vec();
+        self
+    }
+
+    #[inline]
+    pub fn push_constant_range(&mut self, range: vk::PushConstantRange) -> &mut Self {
+        self.push_constant_ranges.push(range);
+        self
+    }
+
     #[inline]
     pub fn attach_info(
         &mut self,
@@ -284,7 +242,6 @@ impl GfxGraphicsPipelineCreateInfo {
         self
     }
 
-    /// 构建器
     #[inline]
     pub fn vertex_shader_stage(&mut self, path: &str, entry_point: &'static CStr) -> &mut Self {
         self.shader_stages.push(GfxShaderStageInfo {
@@ -295,7 +252,6 @@ impl GfxGraphicsPipelineCreateInfo {
         self
     }
 
-    /// 构建器
     #[inline]
     pub fn fragment_shader_stage(&mut self, path: &str, entry_point: &'static CStr) -> &mut Self {
         self.shader_stages.push(GfxShaderStageInfo {
@@ -312,21 +268,18 @@ impl GfxGraphicsPipelineCreateInfo {
         self
     }
 
-    /// 构建器
     #[inline]
     pub fn vertex_binding(&mut self, bindings: Vec<vk::VertexInputBindingDescription>) -> &mut Self {
         self.vertex_binding_desc = bindings;
         self
     }
 
-    /// 构建器
     #[inline]
     pub fn vertex_attribute(&mut self, attributes: Vec<vk::VertexInputAttributeDescription>) -> &mut Self {
         self.vertex_attribute_desec = attributes;
         self
     }
 
-    /// 为每个 color attachment 指定 blend 操作
     #[inline]
     pub fn color_blend(
         &mut self,
@@ -339,7 +292,6 @@ impl GfxGraphicsPipelineCreateInfo {
         self
     }
 
-    /// logic op 和 blend op 是互斥的
     #[inline]
     pub fn blend_logic_op(&mut self, logic_op: vk::LogicOp) -> &mut Self {
         self.blend_info.logic_op = logic_op;

@@ -7,7 +7,7 @@ use truvis_asset::handle::{MaterialAssetHandle, MeshAssetHandle, PrefabAssetHand
 use truvis_asset::load::LoadState;
 use truvis_asset::material::{CoverageMode, MaterialClass, MaterialData};
 use truvis_asset::prefab::{MeshBinding, PrefabSelection};
-use truvis_render_runtime::assets::{AssetImports, AssetSystem};
+use truvis_asset::{AssetImports, AssetRegistry};
 use truvis_world::GameWorld;
 
 /// App 启动时选择的固定场景预设。
@@ -58,7 +58,7 @@ impl SceneInitializer {
     /// 程序化预设复用层级和绑定写入口。
     fn spawn(
         world: &mut GameWorld,
-        assets: &AssetSystem,
+        assets: &AssetRegistry,
         name: String,
         mesh: MeshAssetHandle,
         material: MaterialAssetHandle,
@@ -74,7 +74,7 @@ impl SceneInitializer {
         Ok(())
     }
 
-    pub fn initialize(&mut self, world: &mut GameWorld, assets: &mut AssetSystem, imports: &mut AssetImports, camera: &mut Camera) {
+    pub fn initialize(&mut self, world: &mut GameWorld, assets: &mut AssetRegistry, imports: &mut AssetImports, camera: &mut Camera) {
         self.pending_prefab = match self.preset {
             InitialScene::Manual => {
                 manual::ManualScene::initialize(world, assets, imports, camera);
@@ -86,7 +86,7 @@ impl SceneInitializer {
     }
 
     /// 模板只借用到放入结束，加载错误由资产表报告一次。
-    pub fn update(&mut self, world: &mut GameWorld, assets: &AssetSystem) {
+    pub fn update(&mut self, world: &mut GameWorld, assets: &AssetRegistry) {
         let Some(id) = self.pending_prefab else { return };
         let record = assets.prefab(id).expect("missing preset prefab");
         if matches!(record.load, LoadState::Loading) {
@@ -121,7 +121,7 @@ impl MaterialSamples {
         "emissive-reference",
     ];
 
-    pub(super) fn register(assets: &mut AssetSystem) -> Self {
+    pub(super) fn register(assets: &mut AssetRegistry) -> Self {
         let specs = [
             (
                 Self::NAMES[0],
@@ -169,7 +169,7 @@ impl MaterialSamples {
         Self::NAMES[index]
     }
 
-    pub(super) fn register_ground(assets: &mut AssetSystem) -> MaterialAssetHandle {
+    pub(super) fn register_ground(assets: &mut AssetRegistry) -> MaterialAssetHandle {
         assets
             .register_material(MaterialData {
                 base_color: glam::vec4(0.32, 0.34, 0.38, 1.0),

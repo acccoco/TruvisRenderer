@@ -2,7 +2,7 @@ use ash::vk;
 use ash::vk::Handle;
 
 use crate::commands::command_buffer::GfxCommandBuffer;
-use crate::{commands::command_queue::GfxQueueFamily, core::debug_messenger::DebugType, gfx::GfxDeviceCtx};
+use crate::{commands::command_queue::GfxQueueFamily, core::debug_messenger::DebugType, gfx::Gfx};
 
 /// command pool 是和 queue family 绑定的，而不是和 queue 绑定的
 pub struct GfxCommandPool {
@@ -14,13 +14,8 @@ pub struct GfxCommandPool {
 // 创建与初始化
 impl GfxCommandPool {
     #[inline]
-    pub fn new(
-        ctx: GfxDeviceCtx<'_>,
-        queue_family: GfxQueueFamily,
-        flags: vk::CommandPoolCreateFlags,
-        debug_name: &str,
-    ) -> Self {
-        Self::new_internal(ctx.device_rc(), queue_family, flags, debug_name)
+    pub fn new(gfx: &Gfx, queue_family: GfxQueueFamily, flags: vk::CommandPoolCreateFlags, debug_name: &str) -> Self {
+        Self::new_internal(gfx.gfx_device_rc(), queue_family, flags, debug_name)
     }
 
     /// 内部构造函数，用于 `Gfx` root owner 初始化自身临时 command pool。
@@ -54,8 +49,8 @@ impl GfxCommandPool {
 }
 // 销毁
 impl GfxCommandPool {
-    pub fn destroy(&mut self, ctx: GfxDeviceCtx<'_>) {
-        self.release(ctx.device());
+    pub fn destroy(&mut self, gfx: &Gfx) {
+        self.release(gfx.gfx_device());
     }
 
     pub fn destroy_internal(mut self, gfx_device: &crate::core::device::GfxDevice) {
@@ -86,22 +81,21 @@ impl GfxCommandPool {
     /// 这个调用并不会释放资源，而是将 pool 内的 command buffer 设置到初始状态
     ///
     /// reset 之后，pool 内的 command buffer 又可以重新录制命令
-    pub fn reset_command_pool(&self, ctx: GfxDeviceCtx<'_>) {
-        let gfx_device = ctx.device();
+    pub fn reset_command_pool(&self, gfx: &Gfx) {
         unsafe {
-            gfx_device.reset_command_pool(self.handle(), vk::CommandPoolResetFlags::RELEASE_RESOURCES).unwrap();
+            gfx.gfx_device().reset_command_pool(self.handle(), vk::CommandPoolResetFlags::RELEASE_RESOURCES).unwrap();
         }
     }
 
     /// 释放 command buffer
     ///
     /// owner 必须先确认 GPU 完成，并撤销全部外部 clone；检查来源不能撤销已经复制的 handle。
-    pub fn free_command_buffers(&self, ctx: GfxDeviceCtx<'_>, command_buffers: Vec<GfxCommandBuffer>) {
+    pub fn free_command_buffers(&self, gfx: &Gfx, command_buffers: Vec<GfxCommandBuffer>) {
         let pool = self.handle();
         let mut command_buffer_handles = Vec::with_capacity(command_buffers.len());
         let mut unique = std::collections::HashSet::with_capacity(command_buffers.len());
         for command in &command_buffers {
-            command.validate_pool(pool, ctx.device());
+            command.validate_pool(pool, gfx.gfx_device());
             let handle = command.vk_handle();
             assert!(unique.insert(handle), "duplicate command buffer in free batch");
             command_buffer_handles.push(handle);
@@ -110,7 +104,7 @@ impl GfxCommandPool {
             return;
         }
         unsafe {
-            ctx.device().free_command_buffers(pool, &command_buffer_handles);
+            gfx.gfx_device().free_command_buffers(pool, &command_buffer_handles);
         }
     }
 }

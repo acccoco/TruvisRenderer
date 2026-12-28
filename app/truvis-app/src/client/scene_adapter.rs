@@ -13,7 +13,7 @@ use truvis_editor_bridge::protocol::{
     NodeMaterialBindingDto, NodeTransformDto, SceneObjectSummary, SceneObjectsPage, SceneVersion, SelectionDto,
     TextureId, TextureMappingDto, TextureSlotDto,
 };
-use truvis_render_runtime::assets::{AssetSource, AssetSystem};
+use truvis_asset::{AssetRegistry, AssetSource};
 use truvis_renderer::SceneSelection;
 use truvis_world::{AreaLightShape, GameWorld, LightTarget, NodeHandle};
 
@@ -25,7 +25,7 @@ pub(super) struct WorldSceneAdapter;
 impl WorldSceneAdapter
 {
     /// Editor 查询同时观察场景编辑和共享资产的 CPU 版本。
-    pub(super) fn scene_version(world: &GameWorld, assets: &AssetSystem) -> u64
+    pub(super) fn scene_version(world: &GameWorld, assets: &AssetRegistry) -> u64
     {
         world.scene_version().saturating_add(assets.revision())
     }
@@ -58,7 +58,7 @@ impl WorldSceneAdapter
 
     pub(super) fn light_dto(
         world: &GameWorld,
-        assets: &AssetSystem,
+        assets: &AssetRegistry,
         light_id: LightId,
     ) -> Result<LightDetailsDto, EditorError>
     {
@@ -68,14 +68,14 @@ impl WorldSceneAdapter
         let (radiance, parameters) = match target {
             LightTarget::Point(id) => {
                 let light = world.point_light_map().get(id).ok_or_else(stale)?;
-                (glam::Vec3::from(light.color).to_array(), LightParametersDto::Point)
+                (light.color.to_array(), LightParametersDto::Point)
             }
             LightTarget::Spot(id) => {
                 let light = world.spot_light_map().get(id).ok_or_else(stale)?;
                 (
-                    glam::Vec3::from(light.color).to_array(),
+                    light.color.to_array(),
                     LightParametersDto::Spot {
-                        direction: glam::Vec3::from(light.dir).to_array(),
+                        direction: light.dir.to_array(),
                         inner_angle_degrees: light.inner_angle.to_degrees(),
                         outer_angle_degrees: light.outer_angle.to_degrees(),
                     },
@@ -84,9 +84,9 @@ impl WorldSceneAdapter
             LightTarget::Area(id) => {
                 let light = world.area_light_map().get(id).ok_or_else(stale)?;
                 (
-                    glam::Vec3::from(light.radiance).to_array(),
+                    light.radiance.to_array(),
                     LightParametersDto::Area {
-                        shape: AreaLightShape::from_axes(light.half_u.into(), light.half_v.into()).map(|shape| {
+                        shape: AreaLightShape::from_axes(light.half_u, light.half_v).map(|shape| {
                             AreaLightShapeDto {
                                 rotation_degrees: shape.rotation_degrees.to_array(),
                                 width: shape.width,
@@ -106,7 +106,7 @@ impl WorldSceneAdapter
         })
     }
 
-    pub(super) fn environment_dto(world: &GameWorld, assets: &AssetSystem) -> EnvironmentDetailsDto
+    pub(super) fn environment_dto(world: &GameWorld, assets: &AssetRegistry) -> EnvironmentDetailsDto
     {
         let sky = world.sky_state();
         let record = sky.texture.and_then(|id| assets.texture_record(id));
@@ -130,7 +130,7 @@ impl WorldSceneAdapter
     }
 
 
-    pub(super) fn material(assets: &AssetSystem, material_id: &MaterialId) -> Result<MaterialDto, EditorError>
+    pub(super) fn material(assets: &AssetRegistry, material_id: &MaterialId) -> Result<MaterialDto, EditorError>
     {
         let handle = Self::decode_material_id(material_id)?;
         Self::material_dto(assets, handle)
@@ -139,7 +139,7 @@ impl WorldSceneAdapter
 
     /// Editor 与自动化共用材质校验和写入，通知与选择仍由各自的协议入口管理。
     pub(super) fn update_material(
-        assets: &mut AssetSystem,
+        assets: &mut AssetRegistry,
         material_id: &MaterialId,
         patch: MaterialPatch,
     ) -> Result<MaterialDto, EditorError>
@@ -159,7 +159,7 @@ impl WorldSceneAdapter
 
     pub(super) fn check_version(
         world: &GameWorld,
-        assets: &AssetSystem,
+        assets: &AssetRegistry,
         expected: Option<SceneVersion>,
     ) -> Result<(), EditorError>
     {
@@ -175,7 +175,7 @@ impl WorldSceneAdapter
 
     pub(super) fn scene_objects_page(
         world: &GameWorld,
-        assets: &AssetSystem,
+        assets: &AssetRegistry,
         offset: u32,
         limit: u16,
         expected_scene_version: Option<SceneVersion>,
@@ -247,7 +247,7 @@ impl WorldSceneAdapter
     /// 因此 live node 出现缺失依赖表示内部不变量已经破坏，而不是普通 stale query。
     pub(super) fn node_details(
         world: &GameWorld,
-        assets: &AssetSystem,
+        assets: &AssetRegistry,
         node_id: NodeId,
     ) -> Result<NodeDetailsDto, EditorError>
     {
@@ -316,7 +316,7 @@ impl WorldSceneAdapter
         }
     }
 
-    fn material_dto(assets: &AssetSystem, handle: MaterialAssetHandle) -> Option<MaterialDto>
+    fn material_dto(assets: &AssetRegistry, handle: MaterialAssetHandle) -> Option<MaterialDto>
     {
         let data = assets.material_data(handle)?;
         Some(MaterialDto {

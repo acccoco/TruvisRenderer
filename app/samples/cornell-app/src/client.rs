@@ -1,8 +1,7 @@
 use renderer_kit::camera::Camera;
-use truvis_renderer::RendererClient;
-use truvis_renderer::{SceneSelection, SelectionChange};
+use truvis_asset::{AssetImports, AssetRegistry};
+use truvis_renderer::{RendererClient, SceneSelection, SelectionChange};
 use truvis_scenes::{InitialScene, SceneInitializer};
-use truvis_render_runtime::assets::{AssetImports, AssetSystem};
 use truvis_world::GameWorld;
 
 /// standalone App 的 RenderThread Client；只拥有场景初始化状态，不创建 Editor 通信设施。
@@ -19,14 +18,14 @@ impl CornellAppClient {
 }
 
 impl RendererClient for CornellAppClient {
-    fn initialize(&mut self, world: &mut GameWorld, assets: &mut AssetSystem, imports: &mut AssetImports, camera: &mut Camera) {
+    fn initialize(&mut self, world: &mut GameWorld, assets: &mut AssetRegistry, imports: &mut AssetImports, camera: &mut Camera) {
         self.scene.initialize(world, assets, imports, camera);
     }
 
     fn tick(
         &mut self,
         world: &mut GameWorld,
-        assets: &mut AssetSystem,
+        assets: &mut AssetRegistry,
         _imports: &mut AssetImports,
         _selection: Option<SceneSelection>,
     ) -> Option<SelectionChange> {

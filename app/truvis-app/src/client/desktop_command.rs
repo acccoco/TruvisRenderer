@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use tokio::sync::{mpsc, oneshot};
 
 use truvis_asset::texture::TextureColorSpace;
-use truvis_render_runtime::assets::{AssetImports, AssetSystem};
+use truvis_asset::{AssetImports, AssetRegistry};
 use truvis_world::GameWorld;
 
 use super::scene_adapter::WorldSceneAdapter;
@@ -97,7 +97,7 @@ impl DesktopCommandController {
     }
 
     /// 在 RenderThread update 阶段非阻塞处理至多一条命令。
-    pub(crate) fn process_next(&mut self, world: &mut GameWorld, assets: &mut AssetSystem, imports: &mut AssetImports) -> DesktopCommandUpdate {
+    pub(crate) fn process_next(&mut self, world: &mut GameWorld, assets: &mut AssetRegistry, imports: &mut AssetImports) -> DesktopCommandUpdate {
         let command = match self.receiver.try_recv() {
             Ok(command) => command,
             Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected) => {

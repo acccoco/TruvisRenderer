@@ -3,7 +3,6 @@ use truvis_world::{GameWorld, LightTarget};
 
 use super::geometry::OverlayGeometry;
 
-/// 绘制和命中共用本帧投影及稳定排序，不持有 GPU 资源。
 struct LightIcon {
     target: LightTarget,
     center: glam::Vec2,
@@ -72,7 +71,6 @@ impl LightIcon {
     }
 }
 
-/// update 中读取 World，生成只用于本帧的辅助线段。
 struct LightWireBuilder<'a> {
     camera: &'a Camera,
     viewport: glam::Vec2,
@@ -112,20 +110,18 @@ impl LightWireBuilder<'_> {
             }
             LightTarget::Spot(handle) => {
                 let light = &scene.spot_light_map()[handle];
-                let Some(dir) = glam::Vec3::from(light.dir).try_normalize() else {
+                let Some(dir) = light.dir.try_normalize() else {
                     return;
                 };
                 let u = dir.any_orthonormal_vector();
                 let v = dir.cross(u);
                 self.world_line(position, position + dir);
                 let mut angles = [light.inner_angle, light.outer_angle];
-                // 先保留原始值再排序，避免 min/max 将 NaN 吞并为另一个有效角度。
                 angles.sort_by(f32::total_cmp);
                 for angle in angles {
                     if !angle.is_finite() || !(0.0..=std::f32::consts::PI).contains(&angle) {
                         continue;
                     }
-                    // 长度只用于辅助显示，不表示 shader 存在有限照射距离。
                     let center = position + dir * angle.cos();
                     let radius = angle.sin();
                     self.ring(center, u * radius, v * radius);
@@ -136,8 +132,8 @@ impl LightWireBuilder<'_> {
             }
             LightTarget::Area(handle) => {
                 let light = &scene.area_light_map()[handle];
-                let u = glam::Vec3::from(light.half_u);
-                let v = glam::Vec3::from(light.half_v);
+                let u = light.half_u;
+                let v = light.half_v;
                 let corners = [position - u - v, position + u - v, position + u + v, position - u + v];
                 for index in 0..4 {
                     self.world_line(corners[index], corners[(index + 1) % 4]);

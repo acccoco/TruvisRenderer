@@ -6,11 +6,11 @@ mod editor_controller;
 mod scene_adapter;
 
 use renderer_kit::camera::Camera;
+use truvis_asset::{AssetImports, AssetRegistry};
 use truvis_editor_bridge::{
     AutomationFrontendEndpoint, AutomationRendererEndpoint, EditorFrontendEndpoint, EditorRendererEndpoint,
     EndpointConfig,
 };
-use truvis_render_runtime::assets::{AssetImports, AssetSystem};
 use truvis_renderer::{RendererClient, SceneSelection, SelectionChange};
 use truvis_scenes::{InitialScene, SceneInitializer};
 use truvis_world::GameWorld;
@@ -94,7 +94,7 @@ impl RendererClient for TruvisAppClient
     fn initialize(
         &mut self,
         world: &mut GameWorld,
-        assets: &mut AssetSystem,
+        assets: &mut AssetRegistry,
         imports: &mut AssetImports,
         camera: &mut Camera,
     )
@@ -105,7 +105,7 @@ impl RendererClient for TruvisAppClient
     fn tick(
         &mut self,
         world: &mut GameWorld,
-        assets: &mut AssetSystem,
+        assets: &mut AssetRegistry,
         imports: &mut AssetImports,
         selection: Option<SceneSelection>,
     ) -> Option<SelectionChange>

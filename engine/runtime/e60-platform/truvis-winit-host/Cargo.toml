@@ -6,7 +6,6 @@ description = "winit standalone and embedded window hosts"
 
 [dependencies]
 truvis-render-loop = { workspace = true }
-truvis-render-thread = { workspace = true }
 
 log = { workspace = true }
 winit = { workspace = true }

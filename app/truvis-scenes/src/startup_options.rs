@@ -85,7 +85,7 @@ impl StartupOptions {
 
     pub fn usage(program_name: &str) -> String {
         format!(
-            "Usage: {program_name} [--scene manual|sponza|cornell] [--mode rt|raster|offline]\n\nOptions:\n  --scene <name>  Select the initial scene (default: manual)\n  --mode <name>   Select the initial render mode (rt|raster|offline, or TRUVIS_RENDER_MODE)\n  -h, --help      Show this help"
+            "Usage: {program_name} [--scene manual|sponza|cornell] [--mode rt|raster|offline]\n\nOptions:\n  --scene <name>  Select the initial scene (default: manual)\n  --mode <name>   Select the initial render mode (rt|raster|offline)\n  -h, --help      Show this help"
         )
     }
 }

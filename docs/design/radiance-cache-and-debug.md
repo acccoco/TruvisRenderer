@@ -126,7 +126,7 @@ Runtime shutdown 前，Renderer 必须先释放 SHARC pipeline、buffer 和 desc
 
 ## 实现入口
 
-- [`renderer-mode-rt`](../../renderer/modes/renderer-mode-rt/README.md)
+- [`modes/rt`](../../renderer/truvis-renderer/src/modes/rt/mod.rs)
 - [`realtime shader`](../../renderer/shader/lib/renderer/realtime_rt/)
 - [`render configuration`](render-configuration-and-temporal-state.md)
 - [`resource lifecycle`](资源生命周期与显式销毁.md)

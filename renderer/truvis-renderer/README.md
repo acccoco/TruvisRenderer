@@ -1,21 +1,24 @@
 # truvis-renderer
 
-`truvis-renderer` 是主体产品宿主 Renderer crate，运行在 RenderThread 上，负责协调单一激活渲染模式、公用呈现管线、视口交互、Overlay 与 `RendererClient`。它依赖 `engine`、`renderer-kit`、`renderer-common` 与三个独立模式 crate，不依赖 Tauri 或 WebView。
+`truvis-renderer` 是主体产品宿主 Renderer crate，运行在 RenderThread 上，内聚单一静态多模式切换框架、公用呈现管线、视口交互、Overlay 与 `RendererClient`。它依赖 `engine` 与 `renderer-kit`，不依赖 Tauri 或 WebView。
 
-## 核心职责拆分（无 God Class）
+## 目录组成
 
-`TruvisRenderer` 仅聚合 5 个正交子对象：
-
-- `mode_slot: ModeSlot`（`src/mode_slot.rs`）：维护模式工厂注册表（`RealtimeRtModeFactory`、`RasterModeFactory`、`OfflinePtModeFactory`），解析初始模式（CLI `--mode` -> `TRUVIS_RENDER_MODE` -> 默认 `realtime-rt`），并在帧间 GPU idle 安全点执行热切换（旧模式 `shutdown` -> 底座 `reconfigure_capabilities` -> 新模式 `init`）。
-- `interaction: ViewportInteraction`（`src/interaction.rs`）：持有 `CameraController`、`InputManager`、`TransformGizmo`、`LightOverlay`、`PickTracker`（异步拾取关联表与诊断状态）、`ViewAccumState` 及权威 `SceneSelection`。在 `update` 开头零阻塞回收已完成帧的异步拾取结果，在 `prepare_render_world` 收集新查询并移交给激活模式。
-- `presentation: SharedPresentation`（`src/presentation.rs`）：唯一持有 `SharedPostProcessSubsystem`（含唯一 SDR target）、`ResolvePass`、`SelectionOutlineSubsystem`（解耦于 `GpuScene`）、`ViewportOverlaySubsystem`、`ImGuiSubsystem` 与主/呈现命令缓冲。每帧提交 `[main_submit, present_submit]` 双图批次。
-- `overlay_ui: TruvisOverlayUi`（`src/overlay/`）：组织常驻 FPS HUD、顶部 Render Mode 下拉框与 5 个固定页签（Render / Sky / Post / Picking / Debug），模式专属控件通过 `RenderMode` trait 回调注入。
-- `client: Box<dyn RendererClient>`：App 注入的 CPU 场景与 Editor 业务 Client。
+- `src/settings.rs`：静态 `RenderModeId` 枚举（`RealtimeRt` / `Raster` / `OfflinePt`，`ALL_NAMES = ["rt", "raster", "offline"]`，无环境变量或别名兼容）与跨模式持久保留的 `TruvisRendererSettings`。
+- `src/modes/`：静态 `ActiveRenderMode` 枚举分发与 `ModeFrameOutput` / `ModeFrameCommit`（无 `RenderMode` trait、`RenderModeFactory`、`RefCell` 或 `Cell`）：
+  - `rt/`：实时光追（合并后的 `RtTargets` + `SharcTargets` + `Dlss` SR/RR + `RayQueryPicker`）。
+  - `raster/`：延迟 PBR 光栅化（`RasterDrawList` + GBuffer MRT + 2048x2048 PCF 阴影 + `RasterIdPicker`）。
+  - `pathtracer/`：离线渐进路径追踪（`OfflineAccumState` + `OfflineTargets` + `RayQueryPicker`）。
+- `src/dlss/`：DLSS SR/RR 配置、目标与不可变 `DlssFrame`（无 `RefCell` / `Cell`）。
+- `src/picking/`：`PickReadbackRing` 与 `RayQueryPicker`（直接消费具体 `&BaseSceneView<'_>` 与 `&Gfx`）。
+- `src/post_process/`：构造即就绪的 `SharedPostProcess`（含唯一 SDR target、曝光、调色、AgX LUT 与清理 pass）和 `ResolvePass`。
+- `src/effects/`：构造即就绪的 `SelectionOutline` 与合并后的 `ViewportOverlay`。
+- `src/interaction.rs`、`src/overlay/`、`src/presentation.rs`、`src/truvis_renderer.rs`：视口交互（拆分 `PickTracker` 与 `PickDiagnostics`，使用 `InputState`）、Overlay UI、双图呈现编排与单个顶层 `gpu: Option<TruvisGpuRuntime>`。
 
 ## 公开入口
 
-- `TruvisRenderer::new(client)` / `TruvisRenderer::with_initial_mode(client, Option<&str>)`
-- `TruvisRenderer::is_supported_mode_name(name)` / `TruvisRenderer::supported_mode_names()`
+- `TruvisRenderer::new(client)` / `TruvisRenderer::with_initial_mode(client, Option<RenderModeId>)`
+- `RenderModeId`（`ALL`, `ALL_NAMES`, `parse`, `as_str`, `display_name`, `capabilities`）
 - `RendererClient`、`SceneSelection`、`SelectionChange`、`TruvisOverlayOptions`
 
 跨线程 Editor、协议与一致性边界见 [`docs/design/Editor 规范.md`](../../docs/design/Editor%20规范.md)；阶段契约见 [`docs/design/runtime-phase-contract.md`](../../docs/design/runtime-phase-contract.md)。

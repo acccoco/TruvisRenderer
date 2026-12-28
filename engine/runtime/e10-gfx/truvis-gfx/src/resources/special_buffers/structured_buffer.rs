@@ -5,12 +5,7 @@ use std::{
 
 use ash::vk;
 
-use crate::{
-    core::debug_messenger::DebugType,
-    gfx::{GfxImmediateCtx, GfxResourceCtx},
-    impl_derive_buffer,
-    resources::buffer::GfxBuffer,
-};
+use crate::{core::debug_messenger::DebugType, gfx::Gfx, impl_derive_buffer, resources::buffer::GfxBuffer};
 
 /// buffer 内存放的是结构体或者结构体的数组
 pub struct GfxStructuredBuffer<T: Sized> {
@@ -22,24 +17,19 @@ pub struct GfxStructuredBuffer<T: Sized> {
 impl_derive_buffer!(GfxStructuredBuffer<T>, GfxBuffer, inner);
 impl<T> GfxStructuredBuffer<T> {
     /// 同步创建带初始内容的 SSBO，返回前已等待上传完成。
-    pub fn new_ssbo_with_data(
-        resource_ctx: GfxResourceCtx<'_>,
-        immediate_ctx: GfxImmediateCtx<'_>,
-        data: &[T],
-        debug_name: impl AsRef<str>,
-    ) -> Self
+    pub fn new_ssbo_with_data(gfx: &Gfx, data: &[T], debug_name: impl AsRef<str>) -> Self
     where
         T: bytemuck::NoUninit,
     {
-        let mut buffer = Self::new_ssbo(resource_ctx, data.len(), debug_name);
-        buffer.transfer_data_sync(resource_ctx, immediate_ctx, data);
+        let mut buffer = Self::new_ssbo(gfx, data.len(), debug_name);
+        buffer.transfer_data_sync(gfx, data);
         buffer
     }
 
     #[inline]
-    pub fn new_ssbo(ctx: GfxResourceCtx<'_>, len: usize, debug_name: impl AsRef<str>) -> Self {
+    pub fn new_ssbo(gfx: &Gfx, len: usize, debug_name: impl AsRef<str>) -> Self {
         Self::new(
-            ctx,
+            gfx,
             debug_name,
             len,
             vk::BufferUsageFlags::STORAGE_BUFFER
@@ -50,9 +40,9 @@ impl<T> GfxStructuredBuffer<T> {
     }
 
     #[inline]
-    pub fn new_ubo(ctx: GfxResourceCtx<'_>, len: usize, debug_name: impl AsRef<str>) -> Self {
+    pub fn new_ubo(gfx: &Gfx, len: usize, debug_name: impl AsRef<str>) -> Self {
         Self::new(
-            ctx,
+            gfx,
             debug_name,
             len,
             vk::BufferUsageFlags::UNIFORM_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
@@ -61,25 +51,25 @@ impl<T> GfxStructuredBuffer<T> {
     }
 
     #[inline]
-    pub fn new_stage_buffer(ctx: GfxResourceCtx<'_>, len: usize, debug_name: impl AsRef<str>) -> Self {
-        Self::new(ctx, debug_name, len, vk::BufferUsageFlags::TRANSFER_SRC, true)
+    pub fn new_stage_buffer(gfx: &Gfx, len: usize, debug_name: impl AsRef<str>) -> Self {
+        Self::new(gfx, debug_name, len, vk::BufferUsageFlags::TRANSFER_SRC, true)
     }
 
     #[inline]
-    pub fn new_readback_buffer(ctx: GfxResourceCtx<'_>, len: usize, debug_name: impl AsRef<str>) -> Self {
-        Self::new(ctx, debug_name, len, vk::BufferUsageFlags::TRANSFER_DST, true)
+    pub fn new_readback_buffer(gfx: &Gfx, len: usize, debug_name: impl AsRef<str>) -> Self {
+        Self::new(gfx, debug_name, len, vk::BufferUsageFlags::TRANSFER_DST, true)
     }
 
     #[inline]
     pub fn new(
-        ctx: GfxResourceCtx<'_>,
+        gfx: &Gfx,
         debug_name: impl AsRef<str>,
         len: usize,
         buffer_usage_flags: vk::BufferUsageFlags,
         mapped: bool,
     ) -> Self {
         let size = len.checked_mul(size_of::<T>()).expect("structured buffer size overflow");
-        let buffer = GfxBuffer::new(ctx, size as vk::DeviceSize, buffer_usage_flags, None, mapped, debug_name);
+        let buffer = GfxBuffer::new(gfx, size as vk::DeviceSize, buffer_usage_flags, None, mapped, debug_name);
 
         Self {
             inner: buffer,

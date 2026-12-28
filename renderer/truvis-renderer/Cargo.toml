@@ -2,25 +2,26 @@
 name = "truvis-renderer"
 version = "0.1.0"
 edition = "2024"
-description = "Truvis product renderer hosting a single active RenderMode and shared presentation pipeline"
+description = "Truvis product renderer hosting Realtime RT, Raster, and Offline PT modes with shared presentation"
 
 [dependencies]
-renderer-common = { workspace = true }
-renderer-imgui = { workspace = true }
 renderer-kit = { workspace = true }
-renderer-mode-pathtracer = { workspace = true }
-renderer-mode-raster = { workspace = true }
-renderer-mode-rt = { workspace = true }
 truvis-asset = { workspace = true }
 truvis-gfx = { workspace = true }
-truvis-render-foundation = { workspace = true }
 truvis-render-graph = { workspace = true }
 truvis-render-loop = { workspace = true }
 truvis-render-runtime = { workspace = true }
+truvis-renderer-shader-binding = { workspace = true }
+truvis-shader-binding = { workspace = true }
+truvis-shader-manifest = { workspace = true }
+truvis-streamline-binding = { workspace = true }
 truvis-world = { workspace = true }
 
 ash = { workspace = true }
+bytemuck = { workspace = true }
+enum-map = { workspace = true }
 glam = { workspace = true }
 imgui = { workspace = true }
+itertools = { workspace = true }
 log = { workspace = true }
 slotmap = { workspace = true }

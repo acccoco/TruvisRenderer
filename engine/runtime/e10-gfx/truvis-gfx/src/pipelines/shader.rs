@@ -4,7 +4,7 @@ use std::ffi::CStr;
 use ash::vk;
 use ash::vk::Handle;
 
-use crate::{core::debug_messenger::DebugType, gfx::GfxDeviceCtx};
+use crate::{core::debug_messenger::DebugType, gfx::Gfx};
 
 /// # 销毁
 ///
@@ -19,9 +19,9 @@ pub struct GfxShaderModule {
 impl GfxShaderModule {
     /// # 参数
     /// * path - spv shader 文件路径
-    pub fn new(ctx: GfxDeviceCtx<'_>, path: &std::path::Path) -> Self {
+    pub fn new(gfx: &Gfx, path: &std::path::Path) -> Self {
         let debug_name = path.to_str().expect("shader path must be UTF-8").to_owned();
-        let gfx_device = ctx.device();
+        let gfx_device = gfx.gfx_device();
         let mut file = std::fs::File::open(path).unwrap();
         let shader_code = ash::util::read_spv(&mut file).unwrap();
 
@@ -47,13 +47,12 @@ impl GfxShaderModule {
     }
 
     #[inline]
-    pub fn destroy(mut self, ctx: GfxDeviceCtx<'_>) {
+    pub fn destroy(mut self, gfx: &Gfx) {
         if self.handle.is_null() {
             return;
         }
-        let gfx_device = ctx.device();
         unsafe {
-            gfx_device.destroy_shader_module(self.handle, None);
+            gfx.gfx_device().destroy_shader_module(self.handle, None);
         }
         self.handle = vk::ShaderModule::null();
         #[cfg(debug_assertions)]
@@ -103,12 +102,12 @@ impl GfxShaderModuleCache {
         }
     }
 
-    pub fn get_or_load(&mut self, ctx: GfxDeviceCtx<'_>, path: &std::path::Path) -> &GfxShaderModule {
+    pub fn get_or_load(&mut self, gfx: &Gfx, path: &std::path::Path) -> &GfxShaderModule {
         let path_str = path.to_str().unwrap().to_string();
-        self.shader_modules.entry(path_str).or_insert_with(|| GfxShaderModule::new(ctx, path))
+        self.shader_modules.entry(path_str).or_insert_with(|| GfxShaderModule::new(gfx, path))
     }
 
-    pub fn destroy(mut self, ctx: GfxDeviceCtx<'_>) {
+    pub fn destroy(mut self, gfx: &Gfx) {
         #[cfg(debug_assertions)]
         {
             self.destroyed = true;
@@ -116,7 +115,7 @@ impl GfxShaderModuleCache {
 
         // 使用 std::mem::take 来 move 出 HashMap，留下一个空的 HashMap
         let shader_modules = std::mem::take(&mut self.shader_modules);
-        shader_modules.into_values().for_each(|module| module.destroy(ctx));
+        shader_modules.into_values().for_each(|module| module.destroy(gfx));
     }
 }
 impl Drop for GfxShaderModuleCache {

@@ -28,6 +28,6 @@ Sponza 使用 `fbx/sponza/sponza.fbx`，Cornell 使用 `fbx/cornell-box.fbx`。�
 `SceneInitializer` 只保留待处理的模板句柄。就绪后清空待处理状态，再借用模板放入一次，
 每个 FBX 实例直接成为根节点。预检失败不会写入部分节点，贴图可在放入后发布。
 
-本模块不拥有 GPU 资源，不调用 Runtime prepare，也不自行驱动 loader。资产属于 Runtime 的 AssetSystem，导入由 AssetImports 协调，实例和灯光属于 GameWorld；Runtime 继续负责 prepare、上传与销毁。`renderer-kit::Camera` 和 shader-binding 灯光结构仅用作现有 CPU 数据接口，不访问其 GPU 能力。
+本模块不拥有 GPU 资源，不调用 Runtime prepare，也不自行驱动 loader。资产属于 `truvis-asset::AssetRegistry`，导入由 `truvis-asset::AssetImports` 协调，实例和纯 CPU 灯光属于 `truvis-world::GameWorld`；Runtime 继续负责 prepare、上传与销毁。`renderer-kit::Camera` 仅用作现有 CPU 数据接口，不访问其 GPU 能力。
 
 场景切换只发生在启动时，不提供运行时注册表或通用 Scene trait。新增产品场景应在本 crate 的具体模块与预设枚举内实现。

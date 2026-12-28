@@ -1,7 +1,7 @@
 # truvis-winit-host
 
 `truvis-winit-host` 是 winit 窗口 backend，负责 standalone 顶层窗口和 Windows embedded child HWND；
-OS 渲染线程生命周期由独立的 `truvis-render-thread` 管理。
+OS 渲染线程生命周期由 `truvis-render-loop::RenderThread` 管理。
 
 ## 主要职责
 
@@ -50,7 +50,6 @@ Drop 仅等待退出而不报告错误，正常调用方须使用 shutdown。窗
 
 ```text
 truvis-winit-host
-  -> truvis-render-thread
   -> truvis-render-loop
 ```
 

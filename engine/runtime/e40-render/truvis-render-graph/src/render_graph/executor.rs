@@ -14,13 +14,12 @@ use slotmap::SecondaryMap;
 
 use truvis_gfx::commands::command_buffer::GfxCommandBuffer;
 use truvis_gfx::commands::submit_info::GfxSubmitInfo;
-use truvis_render_foundation::handles::{GfxImageHandle, GfxImageViewHandle};
-use truvis_render_foundation::resource_access::GfxResourceAccess;
 
+use crate::image_registry::{GfxImageHandle, GfxImageRegistry, GfxImageViewHandle};
 use crate::render_graph::barrier::{PassBarriers, RgImageBarrierDesc};
 use crate::render_graph::export_info::RgExportInfo;
 use crate::render_graph::image_resource::RgImageResource;
-use crate::render_graph::pass::{RgLambdaPassWrapper, RgPass, RgPassBuilder, RgPassContext, RgPassNode, RgPassWrapper};
+use crate::render_graph::pass::{RgLambdaPassWrapper, RgPass, RgPassBuilder, RgPassContext, RgPassNode};
 use crate::render_graph::resource_handle::RgImageHandle;
 use crate::render_graph::resource_manager::RgResourceManager;
 use crate::render_graph::resource_state::RgImageState;
@@ -179,7 +178,7 @@ impl<'a> RenderGraphBuilder<'a> {
             name,
             image_reads: builder.image_reads,
             image_writes: builder.image_writes,
-            executor: Box::new(RgPassWrapper { pass }),
+            pass: Box::new(pass),
         };
 
         self.passes.push(node);
@@ -208,11 +207,8 @@ impl<'a> RenderGraphBuilder<'a> {
     pub fn compile(self) -> CompiledGraph<'a> {
         let _span = tracy_client::span!("RenderGraphBuilder::compile");
 
-        let pass_count = self.passes.len();
-        let execution_order = (0..pass_count).collect_vec();
-
         // 计算每个 Pass 的 barriers（同时返回最终的资源状态用于计算 epilogue barriers）
-        let (barriers, final_image_states) = self.compute_barriers(&execution_order);
+        let (barriers, final_image_states) = self.compute_barriers();
 
         let (wait_semaphores, signal_semaphores) = self.collect_semaphores();
 
@@ -222,7 +218,6 @@ impl<'a> RenderGraphBuilder<'a> {
         CompiledGraph {
             resources: self.resources,
             passes: self.passes,
-            execution_order,
             barriers,
             epilogue_barriers,
             wait_semaphores,
@@ -233,7 +228,7 @@ impl<'a> RenderGraphBuilder<'a> {
     /// 图只生成一次 batch；共享完成事件的多个资源合并为一次 wait/signal。
     fn collect_semaphores(&self) -> (Vec<RgSemaphoreInfo>, Vec<RgSemaphoreInfo>) {
         let mut waits: Vec<RgSemaphoreInfo> = Vec::new();
-        for wait in self.resources.iter_images().filter_map(|(_, res)| res.wait_semaphore()) {
+        for wait in self.resources.iter_images().filter_map(|(_, res)| res.wait_semaphore) {
             assert_ne!(wait.semaphore, vk::Semaphore::null(), "graph wait semaphore must be non-null");
             if let Some(existing) = waits.iter_mut().find(|existing| existing.semaphore == wait.semaphore) {
                 existing.merge_wait(wait);
@@ -297,10 +292,7 @@ impl<'a> RenderGraphBuilder<'a> {
     /// # 返回
     /// - barriers: 每个 Pass 的 barriers
     /// - final_image_states: 所有图像资源的最终状态（用于计算 epilogue barriers）
-    fn compute_barriers(
-        &self,
-        execution_order: &[usize],
-    ) -> (Vec<PassBarriers>, SecondaryMap<RgImageHandle, RgImageState>) {
+    fn compute_barriers(&self) -> (Vec<PassBarriers>, SecondaryMap<RgImageHandle, RgImageState>) {
         let mut barriers = vec![PassBarriers::new(); self.passes.len()];
 
         // 跟踪每个资源的当前状态 (使用 SecondaryMap)
@@ -316,8 +308,7 @@ impl<'a> RenderGraphBuilder<'a> {
             image_resource.infer_aspect()
         };
 
-        for &pass_idx in execution_order {
-            let pass = &self.passes[pass_idx];
+        for (pass_idx, pass) in self.passes.iter().enumerate() {
             let pass_barriers = &mut barriers[pass_idx];
 
             // 同一 pass 的依赖覆盖全部声明；graph 不推断 pass 内部的 layout 转换。
@@ -373,28 +364,15 @@ impl<'a> RenderGraphBuilder<'a> {
 /// `'a` 是 Pass 借用的外部资源的生命周期。
 /// CompiledGraph 的生命周期不能超过这些外部资源。
 pub struct CompiledGraph<'a> {
-    /// 资源注册表
     resources: RgResourceManager,
-    /// Pass 节点列表
     passes: Vec<RgPassNode<'a>>,
-    /// 执行顺序（pass 添加顺序）
-    execution_order: Vec<usize>,
-    /// 每个 Pass 的 barriers（按 pass 索引）
     barriers: Vec<PassBarriers>,
-    /// 尾声 barriers：将导出资源转换到最终状态
     epilogue_barriers: PassBarriers,
-    /// 收集的外部 wait semaphores（来自导入资源）
     wait_semaphores: Vec<RgSemaphoreInfo>,
-    /// 收集的外部 signal semaphores（来自导出资源）
     signal_semaphores: Vec<RgSemaphoreInfo>,
 }
 
 impl CompiledGraph<'_> {
-    /// 获取执行顺序
-    pub fn execution_order(&self) -> &[usize] {
-        &self.execution_order
-    }
-
     /// 获取 Pass 数量
     pub fn pass_count(&self) -> usize {
         self.passes.len()
@@ -405,49 +383,35 @@ impl CompiledGraph<'_> {
         &self.passes[index].name
     }
 
-    /// 执行渲染图
-    ///
-    /// pass 或录制过程 panic 时可能已有部分命令写入；调用方必须丢弃该录制结果，不能提交。
-    /// graph 不重置 command，也不捕获异常后继续执行。再次录制须重新满足所有 import 前置。
-    ///
-    /// # 参数
-    /// - `cmd`: 命令缓冲区（已经 begin）
-    /// - `resource_manager`: 资源只读查询契约（用于获取物理资源）
-    pub fn execute(&self, cmd: &GfxCommandBuffer, resource_manager: &dyn GfxResourceAccess) {
+    /// 执行渲染图（按 pass 插入顺序线性录制）。
+    pub fn execute(&self, cmd: &GfxCommandBuffer, images: &GfxImageRegistry) {
         let _span = tracy_client::span!("CompiledGraph::execute");
 
         // 在任何 graph 命令录制前核验全部导入，避免前面的 pass 已执行才发现后面的资源失效。
-        let image_handles = self.resolve_images(resource_manager);
+        let image_handles = self.resolve_images(images);
 
-        // 按顺序执行 Pass
-        for &pass_idx in &self.execution_order {
-            let pass = &self.passes[pass_idx];
+        for (pass_idx, pass) in self.passes.iter().enumerate() {
             let pass_barriers = &self.barriers[pass_idx];
 
-            // 插入 barriers
             if pass_barriers.has_barriers() {
-                self.record_barriers(cmd, pass_barriers, resource_manager);
+                self.record_barriers(cmd, pass_barriers, images);
             }
 
-            // 开始 Pass debug label
             cmd.begin_label(&pass.name, truvis_gfx::basic::color::LabelColor::COLOR_PASS);
 
-            // 执行 Pass
             let ctx = RgPassContext {
                 cmd,
-                resource_manager,
+                images,
                 image_handles: &image_handles,
             };
-            pass.executor.execute(&ctx);
+            pass.pass.execute(&ctx);
 
-            // 结束 Pass debug label
             cmd.end_label();
         }
 
-        // 录制 epilogue barriers（将导出资源转换到最终状态）
         if self.epilogue_barriers.has_barriers() {
             cmd.begin_label("rg-epilogue", truvis_gfx::basic::color::LabelColor::COLOR_PASS);
-            self.record_barriers(cmd, &self.epilogue_barriers, resource_manager);
+            self.record_barriers(cmd, &self.epilogue_barriers, images);
             cmd.end_label();
         }
     }
@@ -455,13 +419,13 @@ impl CompiledGraph<'_> {
     /// 只读核验 native 身份；查询方必须在整个 execute 期间保持资源及映射稳定。
     fn resolve_images(
         &self,
-        resource_manager: &dyn GfxResourceAccess,
+        images: &GfxImageRegistry,
     ) -> SecondaryMap<RgImageHandle, (GfxImageHandle, Option<GfxImageViewHandle>)> {
         let mut image_handles = SecondaryMap::new();
         let mut native_images = HashSet::new();
         for (handle, resource) in self.resources.iter_images() {
-            let physical = resource.physical_handle().expect("graph image must be imported");
-            let image = resource_manager.get_image(physical).expect("imported graph image is missing");
+            let physical = resource.image_handle;
+            let image = images.get_image(physical).expect("imported graph image is missing");
             assert!(image.handle() != vk::Image::null(), "imported graph image '{}' has been destroyed", resource.name);
             assert_eq!(resource.format, image.format(), "imported image '{}' format mismatch", resource.name);
             assert!(
@@ -469,9 +433,9 @@ impl CompiledGraph<'_> {
                 "native image '{}' imported through multiple handles",
                 resource.name
             );
-            let view_handle = resource.physical_view_handle();
+            let view_handle = resource.view_handle;
             if let Some(view_handle) = view_handle {
-                let view = resource_manager.get_image_view(view_handle).expect("imported graph image view is missing");
+                let view = images.get_image_view(view_handle).expect("imported graph image view is missing");
                 assert!(
                     view.handle() != vk::ImageView::null(),
                     "imported image view '{}' has been destroyed",
@@ -536,12 +500,7 @@ impl CompiledGraph<'_> {
     }
 
     /// 录制 barriers
-    fn record_barriers(
-        &self,
-        cmd: &GfxCommandBuffer,
-        pass_barriers: &PassBarriers,
-        resource_manager: &dyn GfxResourceAccess,
-    ) {
+    fn record_barriers(&self, cmd: &GfxCommandBuffer, pass_barriers: &PassBarriers, images: &GfxImageRegistry) {
         use truvis_gfx::commands::barrier::GfxImageBarrier;
 
         let image_barriers: Vec<GfxImageBarrier> = pass_barriers
@@ -549,8 +508,7 @@ impl CompiledGraph<'_> {
             .iter()
             .map(|desc| {
                 let res = self.resources.get_image(desc.handle).expect("barrier image must be registered");
-                let phys_handle = res.physical_handle().expect("barrier image must be imported");
-                let image = resource_manager.get_image(phys_handle).expect("barrier image disappeared during execute");
+                let image = images.get_image(res.image_handle).expect("barrier image disappeared during execute");
                 desc.to_gfx_barrier(image.handle())
             })
             .collect();
@@ -558,8 +516,6 @@ impl CompiledGraph<'_> {
         if !image_barriers.is_empty() {
             cmd.image_memory_barrier(vk::DependencyFlags::empty(), &image_barriers);
         }
-
-        // Buffer 图能力暂不对外开放，当前执行路径只录制 image barrier。
     }
 }
 
@@ -580,10 +536,10 @@ impl CompiledGraph<'_> {
 
     fn write_execution_plan(&self, plan: &mut String) {
         let order_text = self
-            .execution_order
+            .passes
             .iter()
             .enumerate()
-            .map(|(order, &pass_idx)| format!("[{}] {}", order + 1, self.passes[pass_idx].name))
+            .map(|(order, pass)| format!("[{}] {}", order + 1, pass.name))
             .join(" -> ");
         let pass_image_barriers = self.barriers.iter().map(PassBarriers::image_barrier_count).sum::<usize>();
 
@@ -604,12 +560,11 @@ impl CompiledGraph<'_> {
         );
         let _ = writeln!(plan, "order: {}", if order_text.is_empty() { "<empty>" } else { order_text.as_str() });
 
-        for (order, &pass_idx) in self.execution_order.iter().enumerate() {
-            let pass = &self.passes[pass_idx];
-            let barriers = &self.barriers[pass_idx];
+        for (order, pass) in self.passes.iter().enumerate() {
+            let barriers = &self.barriers[order];
 
             let _ = writeln!(plan);
-            let _ = writeln!(plan, "[{}/{}] {}", order + 1, self.execution_order.len(), pass.name);
+            let _ = writeln!(plan, "[{}/{}] {}", order + 1, self.passes.len(), pass.name);
             self.write_pass_resources(plan, pass);
             self.write_barriers(plan, "barriers before pass", barriers, "  ");
         }

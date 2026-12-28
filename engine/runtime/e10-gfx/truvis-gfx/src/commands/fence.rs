@@ -1,6 +1,6 @@
 use ash::{vk, vk::Handle};
 
-use crate::{core::debug_messenger::DebugType, gfx::GfxDeviceCtx};
+use crate::{core::debug_messenger::DebugType, gfx::Gfx};
 
 /// Fence 的唯一 owner；提交只借用，调用方等待 GPU 完成后显式销毁。
 pub struct GfxFence {
@@ -22,8 +22,8 @@ impl DebugType for GfxFence {
 impl GfxFence {
     /// # 参数
     /// * signaled - 是否创建时就 signaled
-    pub fn new(ctx: GfxDeviceCtx<'_>, signaled: bool, debug_name: &str) -> Self {
-        let gfx_device = ctx.device();
+    pub fn new(gfx: &Gfx, signaled: bool, debug_name: &str) -> Self {
+        let gfx_device = gfx.gfx_device();
         let debug_name = debug_name.to_owned();
         let fence_flags = if signaled { vk::FenceCreateFlags::SIGNALED } else { vk::FenceCreateFlags::empty() };
         let fence =
@@ -34,10 +34,9 @@ impl GfxFence {
         fence
     }
     #[inline]
-    pub fn destroy(mut self, ctx: GfxDeviceCtx<'_>) {
-        let gfx_device = ctx.device();
+    pub fn destroy(mut self, gfx: &Gfx) {
         unsafe {
-            gfx_device.destroy_fence(self.fence, None);
+            gfx.gfx_device().destroy_fence(self.fence, None);
         }
         self.fence = vk::Fence::null();
     }
@@ -61,18 +60,16 @@ impl GfxFence {
 impl GfxFence {
     /// 阻塞等待 fence
     #[inline]
-    pub fn wait(&self, ctx: GfxDeviceCtx<'_>) {
-        let gfx_device = ctx.device();
+    pub fn wait(&self, gfx: &Gfx) {
         unsafe {
-            gfx_device.wait_for_fences(std::slice::from_ref(&self.fence), true, u64::MAX).unwrap();
+            gfx.gfx_device().wait_for_fences(std::slice::from_ref(&self.fence), true, u64::MAX).unwrap();
         }
     }
 
     #[inline]
-    pub fn reset(&self, ctx: GfxDeviceCtx<'_>) {
-        let gfx_device = ctx.device();
+    pub fn reset(&self, gfx: &Gfx) {
         unsafe {
-            gfx_device.reset_fences(std::slice::from_ref(&self.fence)).unwrap();
+            gfx.gfx_device().reset_fences(std::slice::from_ref(&self.fence)).unwrap();
         }
     }
 }

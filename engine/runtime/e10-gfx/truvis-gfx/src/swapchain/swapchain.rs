@@ -5,7 +5,7 @@ use itertools::Itertools;
 use crate::commands::command_queue::GfxCommandQueue;
 use crate::commands::fence::GfxFence;
 use crate::commands::semaphore::GfxSemaphore;
-use crate::gfx::GfxSurfaceCtx;
+use crate::gfx::Gfx;
 use crate::swapchain::surface::GfxSurface;
 
 pub struct GfxSwapchain {
@@ -28,18 +28,18 @@ impl GfxSwapchain {
 
     /// 消费旧 swapchain；调用方须先结束旧对象的 GPU/WSI 使用并释放其 view/wrapper。
     pub fn new(
-        ctx: GfxSurfaceCtx<'_>,
+        gfx: &Gfx,
         surface: &GfxSurface,
         present_mode: vk::PresentModeKHR,
         surface_format: vk::SurfaceFormatKHR,
         window_physical_extent: vk::Extent2D,
         old_swapchain: Option<GfxSwapchain>,
     ) -> Self {
-        let surface_capabilities = surface.get_capabilities(ctx);
-        let supported_formats = surface.supported_formats(ctx);
-        let supported_present_modes = surface.supported_present_modes(ctx);
+        let surface_capabilities = surface.get_capabilities(gfx);
+        let supported_formats = surface.supported_formats(gfx);
+        let supported_present_modes = surface.supported_present_modes(gfx);
 
-            assert!(surface.supports_graphics_queue(ctx), "graphics queue cannot present to this surface");
+        assert!(surface.supports_graphics_queue(gfx), "graphics queue cannot present to this surface");
             Self::validate_surface_format(surface_format, &supported_formats);
             Self::validate_present_mode(present_mode, &supported_present_modes);
 
@@ -64,7 +64,7 @@ impl GfxSwapchain {
             );
 
         let swapchain_handle = Self::create_swapchain(
-            ctx,
+            gfx,
             surface,
             &surface_capabilities,
             surface_format.format,
@@ -73,12 +73,12 @@ impl GfxSwapchain {
             present_mode,
             old_swapchain.as_ref().map(|s| s.swapchain_handle),
         );
-        ctx.device().set_object_debug_name(swapchain_handle, "main");
+        gfx.gfx_device().set_object_debug_name(swapchain_handle, "main");
         if let Some(old_swapchain) = old_swapchain {
-            old_swapchain.destroy(ctx);
+            old_swapchain.destroy(gfx);
         }
 
-        let images = unsafe { ctx.device().swapchain.get_swapchain_images(swapchain_handle).unwrap() };
+        let images = unsafe { gfx.gfx_device().swapchain.get_swapchain_images(swapchain_handle).unwrap() };
         assert!(!images.is_empty(), "swapchain returned no images");
 
         Self {
@@ -91,7 +91,7 @@ impl GfxSwapchain {
     }
 
     fn create_swapchain(
-        ctx: GfxSurfaceCtx<'_>,
+        gfx: &Gfx,
         surface: &GfxSurface,
         surface_capabilities: &vk::SurfaceCapabilitiesKHR,
         format: vk::Format,
@@ -140,7 +140,7 @@ impl GfxSwapchain {
             .old_swapchain(old_swapchain.unwrap_or_default())
             .clipped(true);
 
-        let gfx_device = ctx.device();
+        let gfx_device = gfx.gfx_device();
         unsafe { gfx_device.swapchain.create_swapchain(&create_info, None).unwrap() }
     }
 
@@ -272,7 +272,7 @@ impl GfxSwapchain {
     #[inline]
     pub fn acquire_next_image(
         &mut self,
-        ctx: GfxSurfaceCtx<'_>,
+        gfx: &Gfx,
         semaphore: Option<&GfxSemaphore>,
         fence: Option<&GfxFence>,
         timeout: u64,
@@ -280,7 +280,7 @@ impl GfxSwapchain {
         assert!(self.swapchain_image_index.is_none(), "present the acquired image before acquiring again");
         assert!(semaphore.is_some() || fence.is_some(), "acquire requires a semaphore or fence");
         let result = unsafe {
-            ctx.device().swapchain.acquire_next_image(
+            gfx.gfx_device().swapchain.acquire_next_image(
                 self.swapchain_handle,
                 timeout,
                 semaphore.map_or(vk::Semaphore::null(), |s| s.binary_handle()),
@@ -316,16 +316,11 @@ impl GfxSwapchain {
 
     /// 返回：需要重建
     #[inline]
-    pub fn present_image(
-        &mut self,
-        ctx: GfxSurfaceCtx<'_>,
-        queue: &GfxCommandQueue,
-        wait_semaphores: &[GfxSemaphore],
-    ) -> bool {
+    pub fn present_image(&mut self, gfx: &Gfx, queue: &GfxCommandQueue, wait_semaphores: &[GfxSemaphore]) -> bool {
         let image_index = self.current_image_index();
         assert_eq!(
             queue.queue_family().queue_family_index,
-            ctx.physical_device().gfx_queue_family.queue_family_index,
+            gfx.physical_device().gfx_queue_family.queue_family_index,
             "swapchain uses the graphics queue family exclusively"
         );
         let wait_semaphores = wait_semaphores.iter().map(|s| s.binary_handle()).collect_vec();
@@ -335,7 +330,7 @@ impl GfxSwapchain {
             .image_indices(&image_indices)
             .swapchains(std::slice::from_ref(&self.swapchain_handle));
 
-        let result = unsafe { ctx.device().swapchain.queue_present(queue.handle(), &present_info) };
+        let result = unsafe { gfx.gfx_device().swapchain.queue_present(queue.handle(), &present_info) };
         match result {
             Ok(is_suboptimal) => {
                 self.swapchain_image_index = None;
@@ -359,12 +354,12 @@ impl GfxSwapchain {
 
 // 销毁
 impl GfxSwapchain {
-    pub fn destroy(mut self, ctx: GfxSurfaceCtx<'_>) {
+    pub fn destroy(mut self, gfx: &Gfx) {
         if self.swapchain_handle.is_null() {
             return;
         }
         unsafe {
-            ctx.device().swapchain.destroy_swapchain(self.swapchain_handle, None);
+            gfx.gfx_device().swapchain.destroy_swapchain(self.swapchain_handle, None);
         }
         self.swapchain_handle = vk::SwapchainKHR::null();
     }

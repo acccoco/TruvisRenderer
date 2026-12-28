@@ -1,5 +1,4 @@
 use std::ffi::CStr;
-use std::rc::Rc;
 
 use ash::vk;
 use truvis_streamline_binding::StreamlineRuntime;
@@ -17,204 +16,15 @@ use crate::{
     },
 };
 
-/// 只暴露 Vulkan device 能力的借用视图。
-#[derive(Clone, Copy)]
-pub struct GfxDeviceCtx<'a> {
-    device: &'a Rc<GfxDevice>,
-}
-
-impl<'a> GfxDeviceCtx<'a> {
-    #[inline]
-    pub fn device(self) -> &'a GfxDevice {
-        self.device
-    }
-
-    #[inline]
-    pub(crate) fn device_rc(self) -> Rc<GfxDevice> {
-        self.device.clone()
-    }
-}
-
-/// 资源创建/销毁所需的 device + VMA allocator 借用视图。
-#[derive(Clone, Copy)]
-pub struct GfxResourceCtx<'a> {
-    device: &'a Rc<GfxDevice>,
-    allocator: &'a VMemAllocator,
-    /// 借用 root 已查询的 AS limits，供资源构造检查数量与 scratch 对齐。
-    pub(crate) acceleration_structure_props: &'a vk::PhysicalDeviceAccelerationStructurePropertiesKHR<'static>,
-}
-
-impl<'a> GfxResourceCtx<'a> {
-    #[inline]
-    pub fn device(self) -> &'a GfxDevice {
-        self.device
-    }
-
-    #[inline]
-    pub fn allocator(self) -> &'a VMemAllocator {
-        self.allocator
-    }
-}
-
-/// 队列提交和队列标签所需的借用视图。
-#[derive(Clone, Copy)]
-pub struct GfxQueueCtx<'a> {
-    gfx_queue: &'a GfxCommandQueue,
-    transfer_queue: &'a GfxCommandQueue,
-}
-
-impl<'a> GfxQueueCtx<'a> {
-    #[inline]
-    pub fn gfx_queue(self) -> &'a GfxCommandQueue {
-        self.gfx_queue
-    }
-
-    #[inline]
-    pub fn transfer_queue(self) -> &'a GfxCommandQueue {
-        self.transfer_queue
-    }
-}
-
-/// 只读设备信息与格式查询能力。
-#[derive(Clone, Copy)]
-pub struct GfxDeviceInfoCtx<'a> {
-    instance: &'a GfxInstance,
-    physical_device: &'a GfxPhysicalDevice,
-}
-
-impl<'a> GfxDeviceInfoCtx<'a> {
-    #[inline]
-    pub fn instance(self) -> &'a GfxInstance {
-        self.instance
-    }
-
-    #[inline]
-    pub fn physical_device(self) -> &'a GfxPhysicalDevice {
-        self.physical_device
-    }
-
-    #[inline]
-    pub fn gfx_queue_family(self) -> GfxQueueFamily {
-        self.physical_device.gfx_queue_family.clone()
-    }
-
-    #[inline]
-    pub fn compute_queue_family(self) -> GfxQueueFamily {
-        self.physical_device.compute_queue_family.as_ref().unwrap().clone()
-    }
-
-    #[inline]
-    pub fn transfer_queue_family(self) -> GfxQueueFamily {
-        self.physical_device.transfer_queue_family.as_ref().unwrap().clone()
-    }
-
-    #[inline]
-    pub fn min_ubo_offset_align(self) -> vk::DeviceSize {
-        self.physical_device.basic_props.limits.min_uniform_buffer_offset_alignment
-    }
-
-    #[inline]
-    pub fn rt_pipeline_props(self) -> &'a vk::PhysicalDeviceRayTracingPipelinePropertiesKHR<'static> {
-        &self.physical_device.rt_pipeline_props
-    }
-
-    /// [width, 1, 1] 光追派发的宽度上限，同时约束 X 维度和总 invocation 数。
-    /// 使用 u64 计算两个 u32 限制的乘积，最后由 u32 invocation 上限约束转换。
-    pub fn max_ray_dispatch_width(self) -> u32 {
-        let limits = self.physical_device().basic_props.limits;
-        let width_limit = u64::from(limits.max_compute_work_group_count[0])
-            * u64::from(limits.max_compute_work_group_size[0]);
-        u64::from(self.rt_pipeline_props().max_ray_dispatch_invocation_count).min(width_limit) as u32
-    }
-
-    /// 根据给定的格式，返回支持的格式。
-    pub fn find_supported_format(
-        self,
-        candidates: &[vk::Format],
-        tiling: vk::ImageTiling,
-        features: vk::FormatFeatureFlags,
-    ) -> Vec<vk::Format> {
-        candidates
-            .iter()
-            .filter(|f| {
-                let props = unsafe {
-                    self.instance
-                        .ash_instance
-                        .get_physical_device_format_properties(self.physical_device.vk_handle, **f)
-                };
-                match tiling {
-                    vk::ImageTiling::LINEAR => props.linear_tiling_features.contains(features),
-                    vk::ImageTiling::OPTIMAL => props.optimal_tiling_features.contains(features),
-                    _ => panic!("not supported tiling."),
-                }
-            })
-            .copied()
-            .collect()
-    }
-}
-
-/// one-time command 执行所需的借用视图。
-#[derive(Clone, Copy)]
-pub struct GfxImmediateCtx<'a> {
-    device: &'a Rc<GfxDevice>,
-    queue: &'a GfxCommandQueue,
-    command_pool: &'a GfxCommandPool,
-}
-
-impl<'a> GfxImmediateCtx<'a> {
-    #[inline]
-    pub fn device(self) -> &'a GfxDevice {
-        self.device
-    }
-
-    #[inline]
-    pub fn queue(self) -> &'a GfxCommandQueue {
-        self.queue
-    }
-
-    #[inline]
-    pub fn command_pool(self) -> &'a GfxCommandPool {
-        self.command_pool
-    }
-
-    #[inline]
-    pub(crate) fn device_rc(self) -> Rc<GfxDevice> {
-        self.device.clone()
-    }
-}
-
-/// WSI surface/swapchain 操作所需的借用视图。
-#[derive(Clone, Copy)]
-pub struct GfxSurfaceCtx<'a> {
-    core: &'a GfxCore,
-}
-
-impl<'a> GfxSurfaceCtx<'a> {
-    #[inline]
-    pub(crate) fn core(self) -> &'a GfxCore {
-        self.core
-    }
-
-    #[inline]
-    pub fn device(self) -> &'a GfxDevice {
-        &self.core.gfx_device
-    }
-
-    #[inline]
-    pub fn physical_device(self) -> &'a GfxPhysicalDevice {
-        &self.core.physical_device
-    }
-}
-
 /// Vulkan 图形上下文 root owner。
 ///
-/// 管理所有 Vulkan 核心资源，包括实例、设备、队列、内存分配器等。
-/// 子资源创建、使用和销毁应通过 typed Ctx 显式接收所需能力。
+/// 管理所有 Vulkan 核心资源，包括实例、设备、队列、内存分配器以及可选的 Streamline runtime。
+/// 子资源创建、使用和销毁统一显式传入 `&Gfx`。
 pub struct Gfx {
     pub(crate) gfx_core: GfxCore,
     pub(crate) vm_allocator: VMemAllocator,
 
-    /// 临时的 graphics command pool，主要用于临时的命令缓冲区
+    /// 临时的 graphics command pool，主要用于同步 one-time command 执行。
     pub(crate) temp_graphics_command_pool: GfxCommandPool,
 
     /// Streamline 是进程级 runtime。Gfx 负责让它先于 Vulkan root 初始化，并在 Vulkan root 销毁前关闭。
@@ -223,49 +33,36 @@ pub struct Gfx {
 
 // 创建与销毁
 impl Gfx {
-    // region init 相关
     const ENGINE_NAME: &'static str = "DruvisIII";
 
-    /// 创建生产路径使用的 Vulkan root owner。
+    /// 创建 Vulkan root owner。
     ///
-    /// 默认路径先初始化进程级 Streamline runtime，再通过 `sl.interposer.dll` 创建 Vulkan entry。
-    /// 这样后续 Vulkan instance/device 和调用链都处在 Streamline interposer 可见范围内。
-    pub fn new(app_name: String, instance_extra_exts: Vec<&'static CStr>) -> Self {
-        let streamline_runtime = Self::init_streamline_runtime();
-        let vulkan_loader_path = streamline_runtime.vulkan_loader_path();
-        log::info!(
-            "Gfx Streamline enabled: plugin_dir={}, vulkan_loader={}, log_dir={}",
-            streamline_runtime.plugin_dir().display(),
-            vulkan_loader_path.display(),
-            streamline_runtime.log_dir().display()
-        );
+    /// 当 `enable_streamline` 为 `true` 时，先初始化进程级 Streamline runtime 并通过
+    /// `sl.interposer.dll` 创建 Vulkan entry，使后续 Vulkan 调用链都在 interposer 可见范围内；
+    /// 当为 `false` 时，直接加载系统 Vulkan loader。
+    pub fn new(app_name: String, instance_extra_exts: Vec<&'static CStr>, enable_streamline: bool) -> Self {
+        if enable_streamline {
+            let streamline_runtime = StreamlineRuntime::init_default().unwrap_or_else(|err| {
+                log::error!("Gfx failed to initialize Streamline before Vulkan startup: {}", err);
+                panic!("Gfx failed to initialize Streamline before Vulkan startup: {err}");
+            });
+            let vulkan_loader_path = streamline_runtime.vulkan_loader_path();
+            log::info!(
+                "Gfx Streamline enabled: plugin_dir={}, vulkan_loader={}, log_dir={}",
+                streamline_runtime.plugin_dir().display(),
+                vulkan_loader_path.display(),
+                streamline_runtime.log_dir().display()
+            );
 
-        Self::new_internal(
-            app_name,
-            instance_extra_exts,
-            VulkanEntrySource::DllPath(vulkan_loader_path),
-            Some(streamline_runtime),
-        )
-    }
-
-    /// 使用显式 Vulkan loader 创建 root owner。
-    ///
-    /// 该入口只负责按传入的 `VulkanEntrySource` 构造 Vulkan root，不自动初始化或持有
-    /// Streamline runtime。测试、工具或未来特殊启动路径如果需要 Streamline，必须在外层
-    /// 自己保证 `slInit -> Vulkan root -> child resources -> slShutdown` 的顺序。
-    pub fn new_with_entry_source(
-        app_name: String,
-        instance_extra_exts: Vec<&'static CStr>,
-        entry_source: VulkanEntrySource,
-    ) -> Self {
-        Self::new_internal(app_name, instance_extra_exts, entry_source, None)
-    }
-
-    fn init_streamline_runtime() -> StreamlineRuntime {
-        StreamlineRuntime::init_default().unwrap_or_else(|err| {
-            log::error!("Gfx failed to initialize Streamline before Vulkan startup: {}", err);
-            panic!("Gfx failed to initialize Streamline before Vulkan startup: {err}");
-        })
+            Self::new_internal(
+                app_name,
+                instance_extra_exts,
+                VulkanEntrySource::DllPath(vulkan_loader_path),
+                Some(streamline_runtime),
+            )
+        } else {
+            Self::new_internal(app_name, instance_extra_exts, VulkanEntrySource::System, None)
+        }
     }
 
     fn new_internal(
@@ -347,6 +144,11 @@ impl Gfx {
     }
 
     #[inline]
+    pub(crate) fn gfx_device_rc(&self) -> std::rc::Rc<GfxDevice> {
+        self.gfx_core.gfx_device.clone()
+    }
+
+    #[inline]
     pub fn allocator(&self) -> &VMemAllocator {
         &self.vm_allocator
     }
@@ -357,13 +159,13 @@ impl Gfx {
     }
 
     #[inline]
-    pub fn gfx_queue_family(&self) -> GfxQueueFamily {
-        self.gfx_core.physical_device.gfx_queue_family.clone()
+    pub fn acceleration_structure_props(&self) -> &vk::PhysicalDeviceAccelerationStructurePropertiesKHR<'static> {
+        &self.gfx_core.physical_device._acc_struct_props
     }
 
     #[inline]
-    pub fn compute_queue_family(&self) -> GfxQueueFamily {
-        self.gfx_core.physical_device.compute_queue_family.as_ref().unwrap().clone()
+    pub fn gfx_queue_family(&self) -> GfxQueueFamily {
+        self.gfx_core.physical_device.gfx_queue_family.clone()
     }
 
     #[inline]
@@ -381,69 +183,38 @@ impl Gfx {
         &self.gfx_core.transfer_queue
     }
 
-    /// 当 uniform buffer 的 descriptor 在更新时，其 offset 必须是这个值的整数倍
+    #[inline]
+    pub fn sl_available(&self) -> bool {
+        self.streamline_runtime.is_some()
+    }
+
+    /// 当 uniform buffer 的 descriptor 在更新时，其 offset 必须是这个值的整数倍。
     ///
-    /// 注：这个值一定是 2 的幂
+    /// 注：这个值一定是 2 的幂。
     #[inline]
     pub fn min_ubo_offset_align(&self) -> vk::DeviceSize {
         self.gfx_core.physical_device.basic_props.limits.min_uniform_buffer_offset_alignment
     }
 
     #[inline]
-    pub fn rt_pipeline_props(&self) -> &vk::PhysicalDeviceRayTracingPipelinePropertiesKHR<'_> {
+    pub fn rt_pipeline_props(&self) -> &vk::PhysicalDeviceRayTracingPipelinePropertiesKHR<'static> {
         &self.gfx_core.physical_device.rt_pipeline_props
     }
 
+    /// `[width, 1, 1]` 光追派发的宽度上限，同时约束 X 维度和总 invocation 数。
+    /// 使用 u64 计算两个 u32 限制的乘积，最后由 u32 invocation 上限约束转换。
     #[inline]
-    pub fn device_ctx(&self) -> GfxDeviceCtx<'_> {
-        GfxDeviceCtx {
-            device: &self.gfx_core.gfx_device,
-        }
-    }
-
-    #[inline]
-    pub fn resource_ctx(&self) -> GfxResourceCtx<'_> {
-        GfxResourceCtx {
-            device: &self.gfx_core.gfx_device,
-            allocator: &self.vm_allocator,
-            acceleration_structure_props: &self.gfx_core.physical_device._acc_struct_props,
-        }
-    }
-
-    #[inline]
-    pub fn queue_ctx(&self) -> GfxQueueCtx<'_> {
-        GfxQueueCtx {
-            gfx_queue: &self.gfx_core.gfx_queue,
-            transfer_queue: &self.gfx_core.transfer_queue,
-        }
-    }
-
-    #[inline]
-    pub fn device_info_ctx(&self) -> GfxDeviceInfoCtx<'_> {
-        GfxDeviceInfoCtx {
-            instance: &self.gfx_core.instance,
-            physical_device: &self.gfx_core.physical_device,
-        }
-    }
-
-    #[inline]
-    pub fn immediate_ctx(&self) -> GfxImmediateCtx<'_> {
-        GfxImmediateCtx {
-            device: &self.gfx_core.gfx_device,
-            queue: &self.gfx_core.gfx_queue,
-            command_pool: &self.temp_graphics_command_pool,
-        }
-    }
-
-    #[inline]
-    pub fn surface_ctx(&self) -> GfxSurfaceCtx<'_> {
-        GfxSurfaceCtx { core: &self.gfx_core }
+    pub fn max_ray_dispatch_width(&self) -> u32 {
+        let limits = self.physical_device().basic_props.limits;
+        let width_limit = u64::from(limits.max_compute_work_group_count[0])
+            * u64::from(limits.max_compute_work_group_size[0]);
+        u64::from(self.rt_pipeline_props().max_ray_dispatch_invocation_count).min(width_limit) as u32
     }
 }
 
 // 工具函数
 impl Gfx {
-    /// 根据给定的格式，返回支持的格式
+    /// 根据给定的格式，返回支持的格式。
     pub fn find_supported_format(
         &self,
         candidates: &[vk::Format],
@@ -468,41 +239,34 @@ impl Gfx {
             .collect()
     }
 
-    /// 立即执行某个 command，并同步等待执行结果
+    /// 立即执行某个 command，并同步等待执行结果。
+    ///
+    /// 闭包只录制：不能自行提交、释放 command，或让其 alias 逃逸。
     pub fn one_time_exec<F, R>(&self, func: F, name: impl AsRef<str>) -> R
     where
         F: FnOnce(&GfxCommandBuffer) -> R,
     {
-        self.immediate_ctx().one_time_exec(func, name)
-    }
-
-    pub fn wait_idel(&self) {
-        self.device_ctx().device().wait_idle();
-    }
-}
-
-impl GfxImmediateCtx<'_> {
-    /// 立即执行某个 command，并同步等待执行结果。
-    ///
-    /// 闭包只录制：不能自行提交、释放 command，或让其 alias 逃逸。
-    pub fn one_time_exec<F, R>(self, func: F, name: impl AsRef<str>) -> R
-    where
-        F: FnOnce(&GfxCommandBuffer) -> R,
-    {
         let name = name.as_ref();
-        let command =
-            GfxCommandBuffer::new_with_device(self.device_rc(), self.command_pool, &format!("one-time-{name}"));
+        let command = GfxCommandBuffer::new_with_device(
+            self.gfx_device_rc(),
+            &self.temp_graphics_command_pool,
+            &format!("one-time-{name}"),
+        );
 
         command.begin(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT, name);
         let result = func(&command);
         command.end();
 
-        self.queue.submit(vec![GfxSubmitInfo::new(std::slice::from_ref(&command))], None);
-        self.queue.wait_idle();
+        self.gfx_queue().submit(vec![GfxSubmitInfo::new(std::slice::from_ref(&command))], None);
+        self.gfx_queue().wait_idle();
         unsafe {
-            self.device.free_command_buffers(self.command_pool.handle(), &[command.vk_handle()]);
+            self.gfx_device().free_command_buffers(self.temp_graphics_command_pool.handle(), &[command.vk_handle()]);
         }
 
         result
+    }
+
+    pub fn wait_idle(&self) {
+        self.gfx_device().wait_idle();
     }
 }

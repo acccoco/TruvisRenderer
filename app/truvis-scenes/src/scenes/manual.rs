@@ -4,10 +4,9 @@ use truvis_asset::material::{CoverageMode, MaterialClass, MaterialData};
 use truvis_asset::material_texture::{TextureChannel, TextureSlot};
 use truvis_asset::procedural_mesh::ProceduralMeshKind;
 use truvis_asset::texture::TextureColorSpace;
+use truvis_asset::{AssetImports, AssetRegistry};
 use truvis_path::TruvisPath;
-use truvis_render_runtime::assets::{AssetImports, AssetSystem};
-use truvis_shader_binding::gpu;
-use truvis_world::GameWorld;
+use truvis_world::{AreaLight, GameWorld, PointLight};
 
 use super::MaterialSamples;
 
@@ -16,7 +15,7 @@ pub(super) struct ManualScene;
 impl ManualScene {
     const COLUMN_CENTERS: [f32; 5] = [-4.0, -2.0, 0.0, 2.0, 4.0];
 
-    pub(super) fn initialize(world: &mut GameWorld, assets: &mut AssetSystem, imports: &mut AssetImports, camera: &mut Camera) {
+    pub(super) fn initialize(world: &mut GameWorld, assets: &mut AssetRegistry, imports: &mut AssetImports, camera: &mut Camera) {
         camera.position = glam::vec3(11.0, 6.0, 22.0);
         let direction = (glam::vec3(5.5, 1.5, 1.0) - camera.position).normalize();
         camera.euler_yaw_deg = (-direction.x).atan2(-direction.z).to_degrees();
@@ -34,7 +33,7 @@ impl ManualScene {
         Self::register_lighting(world);
     }
 
-    fn spawn_ground(world: &mut GameWorld, assets: &mut AssetSystem, floor_mesh: MeshAssetHandle) {
+    fn spawn_ground(world: &mut GameWorld, assets: &mut AssetRegistry, floor_mesh: MeshAssetHandle) {
         let ground_material = MaterialSamples::register_ground(assets);
 
         Self::spawn_instance(
@@ -47,7 +46,7 @@ impl ManualScene {
         );
     }
 
-    fn spawn_material_rows(world: &mut GameWorld, assets: &mut AssetSystem, samples: &MaterialSamples, cube_mesh: MeshAssetHandle) {
+    fn spawn_material_rows(world: &mut GameWorld, assets: &mut AssetRegistry, samples: &MaterialSamples, cube_mesh: MeshAssetHandle) {
         let sphere_mesh = assets
             .register_mesh(ProceduralMeshKind::UvSphere.mesh_data())
             .expect("failed to register manual UV sphere mesh");
@@ -74,7 +73,7 @@ impl ManualScene {
     }
 
     /// 只注册 CPU 资源身份；解码、GPU 上传与销毁继续由现有资源链路负责。
-    fn spawn_texture_row(world: &mut GameWorld, assets: &mut AssetSystem, imports: &mut AssetImports, cube_mesh: MeshAssetHandle) {
+    fn spawn_texture_row(world: &mut GameWorld, assets: &mut AssetRegistry, imports: &mut AssetImports, cube_mesh: MeshAssetHandle) {
         let specs = [
             ("uv-checker", "resources/uv_checker.png", CoverageMode::Opaque),
             ("ask", "textures/Ask.jpg", CoverageMode::Opaque),
@@ -110,7 +109,7 @@ impl ManualScene {
 
     /// 箱内地面中心为局部原点，开口朝 +Z；所有实例共享同一世界平移。
     /// 只创建 CPU 材质和实例，mesh 复用 Manual 已注册的资源，生命周期仍归 GameWorld / Runtime。
-    fn spawn_cornell_box(world: &mut GameWorld, assets: &mut AssetSystem, cube_mesh: MeshAssetHandle, floor_mesh: MeshAssetHandle) {
+    fn spawn_cornell_box(world: &mut GameWorld, assets: &mut AssetRegistry, cube_mesh: MeshAssetHandle, floor_mesh: MeshAssetHandle) {
         let specs = [
             ("white", glam::vec3(0.73, 0.73, 0.73), MaterialClass::Surface),
             ("red", glam::vec3(0.65, 0.05, 0.05), MaterialClass::Surface),
@@ -171,7 +170,7 @@ impl ManualScene {
 
     fn spawn_instance(
         world: &mut GameWorld,
-        assets: &AssetSystem,
+        assets: &AssetRegistry,
         mesh: MeshAssetHandle,
         material: MaterialAssetHandle,
         name: String,
@@ -182,28 +181,26 @@ impl ManualScene {
     }
 
     fn register_lighting(world: &mut GameWorld) {
-        world.register_area_light(gpu::engine::light::AreaLight {
-            center: glam::vec3(0.0, 6.0, 2.0).into(),
-            half_u: glam::vec3(3.0, 0.0, 0.0).into(),
-            half_v: glam::vec3(0.0, 0.0, 2.0).into(),
-            radiance: glam::vec3(8.0, 8.0, 8.0).into(),
-            _center_padding: Default::default(),
-            _half_u_padding: Default::default(),
-            _half_v_padding: Default::default(),
-            _radiance_padding: Default::default(),
-        }).expect("invalid built-in area light");
+        world
+            .register_area_light(AreaLight {
+                center: glam::vec3(0.0, 6.0, 2.0),
+                half_u: glam::vec3(3.0, 0.0, 0.0),
+                half_v: glam::vec3(0.0, 0.0, 2.0),
+                radiance: glam::vec3(8.0, 8.0, 8.0),
+            })
+            .expect("invalid built-in area light");
 
-        world.register_point_light(gpu::engine::light::PointLight {
-            pos: glam::vec3(-4.0, 3.0, 2.0).into(),
-            color: (glam::vec3(1.0, 0.45, 0.25) * 150.0).into(),
-            _pos_padding: Default::default(),
-            _color_padding: Default::default(),
-        }).expect("invalid built-in point light");
-        world.register_point_light(gpu::engine::light::PointLight {
-            pos: glam::vec3(4.0, 3.0, 2.0).into(),
-            color: (glam::vec3(0.25, 0.45, 1.0) * 150.0).into(),
-            _pos_padding: Default::default(),
-            _color_padding: Default::default(),
-        }).expect("invalid built-in point light");
+        world
+            .register_point_light(PointLight {
+                pos: glam::vec3(-4.0, 3.0, 2.0),
+                color: glam::vec3(1.0, 0.45, 0.25) * 150.0,
+            })
+            .expect("invalid built-in point light");
+        world
+            .register_point_light(PointLight {
+                pos: glam::vec3(4.0, 3.0, 2.0),
+                color: glam::vec3(0.25, 0.45, 1.0) * 150.0,
+            })
+            .expect("invalid built-in point light");
     }
 }

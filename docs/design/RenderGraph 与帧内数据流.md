@@ -97,8 +97,8 @@ present image 在 graph 中完成最终写入后交给 present queue。present q
 
 ```text
 GameWorld final state
--> RenderRuntime::prepare
--> RenderSceneView / per-frame data
+-> RenderRuntime::prepare_base
+-> BaseSceneView / per-frame data
 -> Renderer::render
 -> RenderGraph passes
 -> queue submission
@@ -131,9 +131,9 @@ transient image/buffer aliasing 不是当前架构的默认资源类别。新增
 ## 实现入口
 
 - [`truvis-render-graph`](../../engine/runtime/e40-render/truvis-render-graph/README.md)
-- [`renderer-common`](../../renderer/renderer-common/README.md)
+- [`truvis-renderer`](../../renderer/truvis-renderer/README.md)
 - [`context.rs`](../../engine/runtime/e40-render/truvis-render-runtime/src/context.rs)
-- [`selection_outline.rs`](../../renderer/renderer-common/src/effects/selection_outline.rs)
+- [`selection_outline.rs`](../../renderer/truvis-renderer/src/effects/selection_outline.rs)
 
 ## 资源访问原则
 

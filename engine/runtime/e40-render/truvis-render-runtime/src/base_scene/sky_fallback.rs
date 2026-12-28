@@ -1,19 +1,15 @@
 use slotmap::Key;
 
-use truvis_gfx::gfx::{GfxDeviceCtx, GfxImmediateCtx, GfxResourceCtx};
+use truvis_gfx::gfx::Gfx;
 use truvis_gfx::resources::image::GfxImage;
 use truvis_gfx::resources::lifecycle::DestroyReason;
-use truvis_render_foundation::handles::{GfxImageHandle, GfxImageViewHandle};
+use truvis_render_graph::{GfxImageHandle, GfxImageRegistry, GfxImageViewHandle};
 
 use crate::assets::GpuTextureStore;
 use crate::bindings::bindless_manager::BindlessSrvHandle;
 use crate::bindings::shader_binding_system::ShaderBindingSystem;
-use crate::resources::gfx_resource_registry::GfxResourceRegistry;
 
 /// 常驻轻量的 1×1 中性天空纹理与 Bindless SRV。
-///
-/// 即使激活模式未开启 `sky_importance_distribution`，底座仍保留该 fallback，
-/// 避免光栅模式因为禁用 128 MiB Alias 表而出现未绑定天空 SRV 或洋红缺失色。
 pub(crate) struct BaseSkyFallback {
     image_handle: GfxImageHandle,
     view_handle: GfxImageViewHandle,
@@ -22,21 +18,14 @@ pub(crate) struct BaseSkyFallback {
 
 impl BaseSkyFallback {
     pub(crate) fn new(
-        resource_ctx: GfxResourceCtx<'_>,
-        device_ctx: GfxDeviceCtx<'_>,
-        immediate_ctx: GfxImmediateCtx<'_>,
-        gfx_resource_registry: &mut GfxResourceRegistry,
-        shader_binding_system: &mut ShaderBindingSystem,
+        gfx: &Gfx,
+        images: &mut GfxImageRegistry,
+        bindings: &mut ShaderBindingSystem,
+        frame_id: u64,
     ) -> Self {
         let pixels: [u8; 4] = [10, 13, 15, 255];
-        let image = GfxImage::from_rgba8(resource_ctx, immediate_ctx, 1, 1, &pixels, "FallbackSky");
-        let texture = GpuTextureStore::register_texture_binding(
-            device_ctx,
-            gfx_resource_registry,
-            shader_binding_system,
-            image,
-            "FallbackSkyView",
-        );
+        let image = GfxImage::from_rgba8(gfx, 1, 1, &pixels, "FallbackSky");
+        let texture = GpuTextureStore::register_texture_binding(gfx, images, bindings, image, "FallbackSkyView", frame_id);
 
         Self {
             image_handle: texture.image_handle,
@@ -52,20 +41,20 @@ impl BaseSkyFallback {
 
     pub(crate) fn destroy_mut(
         &mut self,
-        resource_ctx: GfxResourceCtx<'_>,
-        device_ctx: GfxDeviceCtx<'_>,
-        gfx_resource_registry: &mut GfxResourceRegistry,
-        shader_binding_system: &mut ShaderBindingSystem,
+        gfx: &Gfx,
+        images: &mut GfxImageRegistry,
+        bindings: &mut ShaderBindingSystem,
+        frame_id: u64,
         reason: DestroyReason,
     ) {
         if !self.view_handle.is_null() {
-            shader_binding_system.unregister_srv(self.view_handle);
+            bindings.unregister_srv(self.view_handle, frame_id);
             self.view_handle = GfxImageViewHandle::null();
         }
         if !self.image_handle.is_null() {
             let handle = self.image_handle;
             self.image_handle = GfxImageHandle::null();
-            gfx_resource_registry.release_image_immediate(resource_ctx, device_ctx, handle, reason);
+            images.release_image_immediate(gfx, handle, reason);
         }
         self.srv_handle = BindlessSrvHandle::default();
     }

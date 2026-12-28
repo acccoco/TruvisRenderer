@@ -6,16 +6,16 @@ use indexmap::IndexSet;
 use slotmap::{SecondaryMap, SlotMap};
 
 use truvis_asset::prefab::MeshBinding;
-use truvis_shader_binding::gpu;
 
 use crate::{LightHandle, NodeHandle};
 
+pub use lights::{AreaLight, PointLight, SpotLight};
 pub use nodes::WorldNode;
 pub use sky::SceneSkyState;
 
 /// 当前 World 的 CPU 场景权威。
 ///
-/// 实例、灯光和环境在 update 阶段提交。资产 handle 在场景中只表示引用。
+/// 实例、灯光和环境在 update 阶段提交。资产 handle 在场景中只表示引用，不包含任何 GPU/Shader ABI 类型。
 #[derive(Default)]
 pub struct GameWorld {
     /// CPU scene 的全局语义版本；只在实际 mutation 成功后推进，失败和 no-op 不推进。
@@ -28,12 +28,12 @@ pub struct GameWorld {
     changed_instances: IndexSet<NodeHandle>,
     /// CPU sky / environment 权威状态。
     sky_state: SceneSkyState,
-    /// live point light 存储；GPU 侧打包和上传由 render runtime 处理。
-    all_point_lights: SlotMap<LightHandle, gpu::engine::light::PointLight>,
-    /// live spot light 存储；与 point light 分开保存，避免 CPU 语义层提前引入统一 light class。
-    all_spot_lights: SlotMap<LightHandle, gpu::engine::light::SpotLight>,
-    /// live area light 存储；矩形单面发光的采样语义由 realtime RT shader 解释。
-    all_area_lights: SlotMap<LightHandle, gpu::engine::light::AreaLight>,
+    /// 纯 CPU live point light 存储；GPU ABI 转换与上传由 render runtime 处理。
+    all_point_lights: SlotMap<LightHandle, PointLight>,
+    /// 纯 CPU live spot light 存储。
+    all_spot_lights: SlotMap<LightHandle, SpotLight>,
+    /// 纯 CPU live area light 存储。
+    all_area_lights: SlotMap<LightHandle, AreaLight>,
     /// point/spot/area light 语义变化版本，用于渲染端判断历史是否仍然有效。
     light_revision: u32,
 }
@@ -44,9 +44,6 @@ impl GameWorld {
     }
 
     /// 返回 CPU scene 的单调递增全局语义版本。
-    ///
-    /// 该版本不会在 prepare 时清零，也不表示 GPU prepare 已完成；Editor
-    /// 只用它检测多次最终一致查询之间是否发生 CPU 语义变化。
     #[inline]
     pub fn scene_version(&self) -> u64 {
         self.scene_version
@@ -58,7 +55,6 @@ impl GameWorld {
     }
 
     fn bump_scene_version(&mut self) {
-        // u64 饱和在实际工程生命周期内不可达；使用饱和加法保持“不会回退”的协议契约。
         self.scene_version = self.scene_version.saturating_add(1);
     }
 }

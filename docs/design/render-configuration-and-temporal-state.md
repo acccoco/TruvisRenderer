@@ -20,7 +20,7 @@ flowchart LR
 
 ## Runtime 配置
 
-具体 Renderer 持有 `renderer-dlss::Dlss`，由它保存 requested/effective 配置并查询能力与 optimal extent。`DlssSrMode` 决定 native、DLAA 或 SR render extent；RR 是否启用由独立选项决定。Streamline 仍由 Engine/Gfx 默认初始化。
+`RealtimeRtMode` 持有 `truvis-renderer::dlss::Dlss`，由它保存 effective 配置并查询能力与 optimal extent；用户的 `DlssOptions` 统一保存在 `TruvisRendererSettings` 中并在切换模式时持久保留。`DlssSrMode` 决定 native、DLAA 或 SR render extent；RR 是否启用由独立选项决定。Streamline 在 `TruvisRenderer::requires_streamline() == true` 时由 Engine/Gfx 按需初始化。
 
 DLSS 的 Streamline options 由 `Dlss` 统一提交：SR options 在 mode/resize 生效边界设置，
 RR options 还包含逐帧相机矩阵，因此在 `frame_input` 确定当前 view 后每帧更新。更新矩阵不释放 feature，
@@ -95,8 +95,9 @@ Runtime 的提示是帧内通知，不是可跨跳帧消费的持久 reset：beg
 自身历史与资源；update 后的内部尺寸变化也会通过同帧 resize 路径通知。
 
 DLSS 的唯一 pending reset 属于 `DlssSrState`。历史失效通知只合并 reset 原因，不改本帧已上传
-输入；snapshot 是录制参数，不另存跨帧 reset。SR/RR pass 通过当前 render 作用域的 `Cell`
-报告 `NotRun / Succeeded`，不扩展 RenderGraph 通用接口。已调度的 SR/RR adapter
+输入；`DlssFrame` 是不可变录制参数快照（无 `Cell` / `RefCell`）。含 DLSS pass 的图在构建前提前调用
+`begin_recording` 登记 feature；`DlssFrame::add_pass` 返回 `Option<(RgImageHandle, vk::Extent2D, DlssFeature)>`，
+结果通过 `ModeFrameCommit::RealtimeRt` 显式传回，不再依赖内部可变性。已调度的 SR/RR adapter
 在 SDK evaluate 错误处记录 SDK 错误并 panic，中止整个 graph，不执行后续曝光/SDR，也不提交。
 成功 evaluate 且 submit 正常返回后消费 reset。未调度 DLSS 时保留 reset，并在主视图推进时请求 reset。
 失败 render 不进入任何提交确认，不在录制中切换 fallback，也不承诺下一帧自动恢复。
@@ -193,7 +194,7 @@ SDR 建图只生成初始化、模式与首次测光标记的提交候选；Rend
 
 白平衡与分区参考 Unity Graphics `03ca85dffdde4b7bc1d6870074e6f5ff9f0352a3`，
 采用相同版本的 ColorUtils/Color.hlsl 参数与矩阵；对比度采用项目自定义亮度公式，
-不复现 Unity 的 LogC/ACEScc 调色空间。来源入口见 `renderer-common` 资源说明。
+不复现 Unity 的 LogC/ACEScc 调色空间。来源入口见 `truvis-renderer/resources/` 资源说明。
 
 Tone Mapping 提供固定的 ACES fitted、AgX、Khronos PBR Neutral 与 None，不开放通用强度或曲线形状。
 None 仍执行曝光、调色和 SDR 范围输出。数据可视化通道整体绕过该显示流程；radiance 通道共享调色，
@@ -235,7 +236,7 @@ UI / startup option
 
 ## 实现入口
 
-- [`renderer-dlss`](../../renderer/renderer-dlss/README.md)
+- [`dlss/mod.rs`](../../renderer/truvis-renderer/src/dlss/mod.rs)
 - [`frame_state.rs`](../../engine/runtime/e40-render/truvis-render-runtime/src/state/frame_state.rs)
 - [`view_accum.rs`](../../renderer/truvis-renderer/src/view_accum.rs)
 
@@ -263,7 +264,7 @@ UI / startup option
 ## 环境倍率与光照历史
 
 环境启用和 brightness 由 World 的 SceneSkyState 唯一持有；ImGui 与 Web 均通过 World API 编辑。
-RenderSceneView 暴露当前 FIF 的有效倍率，实时/离线填写已有 sky_brightness shader 参数。
+`BaseSceneView` 暴露当前 FIF 的有效倍率，实时/离线填写已有 sky_brightness shader 参数。
 离线签名保存 Sky 语义 revision 和 distribution 发布版本。
 Runtime 在 prepare 发现灯光语义或环境变化后发出通用 history invalidation；Renderer 分别处理 DLSS
 与 ViewAccum 的 reset，SHARC 则通过自己的已提交配置签名重置，离线累计按 accum signature 重启。

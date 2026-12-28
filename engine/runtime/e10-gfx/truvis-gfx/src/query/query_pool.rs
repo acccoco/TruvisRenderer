@@ -1,7 +1,7 @@
 use ash::vk;
 use ash::vk::Handle;
 
-use crate::{core::debug_messenger::DebugType, gfx::GfxDeviceCtx};
+use crate::{core::debug_messenger::DebugType, gfx::Gfx};
 
 /// 每个 query 返回一个 u64 标量；多计数器/可变布局查询需要由相应 owner 单独建模。
 pub struct GfxQueryPool {
@@ -28,14 +28,14 @@ impl Drop for GfxQueryPool {
 }
 impl GfxQueryPool {
     #[inline]
-    pub fn new(ctx: GfxDeviceCtx<'_>, ty: vk::QueryType, cnt: u32, debug_name: &str) -> Self {
+    pub fn new(gfx: &Gfx, ty: vk::QueryType, cnt: u32, debug_name: &str) -> Self {
         assert!(cnt > 0, "query pool capacity must be nonzero");
         assert!(
             matches!(ty, vk::QueryType::OCCLUSION | vk::QueryType::TIMESTAMP)
                 || Self::is_acceleration_structure_query(ty),
             "GfxQueryPool only supports single-scalar query results"
         );
-        let gfx_device = ctx.device();
+        let gfx_device = gfx.gfx_device();
         let debug_name = debug_name.to_owned();
         let create_info = vk::QueryPoolCreateInfo {
             query_type: ty,
@@ -67,12 +67,12 @@ impl GfxQueryPool {
 
     #[inline]
     /// WAIT 只等待对应 query 可用；owner 仍须保证 reset/reuse 顺序，不能将其视为整批 GPU 完成。
-    pub fn get_query_result(&mut self, ctx: GfxDeviceCtx<'_>, first_index: u32, query_cnt: u32) -> Vec<u64> {
+    pub fn get_query_result(&mut self, gfx: &Gfx, first_index: u32, query_cnt: u32) -> Vec<u64> {
         self.validate_range(first_index, query_cnt);
         if query_cnt == 0 {
             return Vec::new();
         }
-        let gfx_device = ctx.device();
+        let gfx_device = gfx.gfx_device();
         unsafe {
             let mut res = vec![0u64; query_cnt as usize];
             gfx_device
@@ -88,14 +88,13 @@ impl GfxQueryPool {
     }
 
     #[inline]
-    pub fn reset(&mut self, ctx: GfxDeviceCtx<'_>, first_query: u32, query_cnt: u32) {
+    pub fn reset(&mut self, gfx: &Gfx, first_query: u32, query_cnt: u32) {
         self.validate_range(first_query, query_cnt);
         if query_cnt == 0 {
             return;
         }
-        let gfx_device = ctx.device();
         unsafe {
-            gfx_device.reset_query_pool(self.handle, first_query, query_cnt);
+            gfx.gfx_device().reset_query_pool(self.handle, first_query, query_cnt);
         }
     }
 
@@ -119,12 +118,12 @@ impl GfxQueryPool {
     }
 
     #[inline]
-    pub fn destroy(mut self, ctx: GfxDeviceCtx<'_>) {
+    pub fn destroy(mut self, gfx: &Gfx) {
         if self.handle.is_null() {
             return;
         }
         unsafe {
-            ctx.device().destroy_query_pool(self.handle, None);
+            gfx.gfx_device().destroy_query_pool(self.handle, None);
         }
         self.handle = vk::QueryPool::null();
     }

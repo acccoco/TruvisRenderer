@@ -989,10 +989,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "renderer-kit",
+ "truvis-asset",
  "truvis-logs",
  "truvis-path",
  "truvis-render-loop",
- "truvis-render-runtime",
  "truvis-renderer",
  "truvis-scenes",
  "truvis-winit-host",
@@ -4405,7 +4405,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a2d987857b319362043e95f5353c0535c1f58eec5336fdfcf626430af7def58"
 
 [[package]]
-name = "renderer-common"
+name = "renderer-kit"
 version = "0.1.0"
 dependencies = [
  "ash",
@@ -4415,149 +4415,17 @@ dependencies = [
  "imgui",
  "itertools 0.10.5",
  "log",
- "renderer-kit",
  "slotmap",
  "truvis-asset",
- "truvis-descriptor-layout-macro",
- "truvis-descriptor-layout-trait",
- "truvis-gfx",
- "truvis-render-foundation",
- "truvis-render-graph",
- "truvis-render-runtime",
- "truvis-renderer-shader-binding",
- "truvis-shader-manifest",
- "truvis-world",
- "vk-mem",
-]
-
-[[package]]
-name = "renderer-dlss"
-version = "0.1.0"
-dependencies = [
- "ash",
- "glam",
- "log",
- "renderer-kit",
- "slotmap",
- "truvis-gfx",
- "truvis-render-foundation",
- "truvis-render-graph",
- "truvis-render-runtime",
- "truvis-streamline-binding",
-]
-
-[[package]]
-name = "renderer-imgui"
-version = "0.1.0"
-dependencies = [
- "ash",
- "enum-map",
- "glam",
- "imgui",
- "itertools 0.10.5",
- "log",
- "renderer-kit",
- "truvis-descriptor-layout-macro",
- "truvis-descriptor-layout-trait",
  "truvis-gfx",
  "truvis-path",
- "truvis-render-foundation",
  "truvis-render-graph",
  "truvis-render-loop",
  "truvis-render-runtime",
  "truvis-renderer-shader-binding",
  "truvis-shader-manifest",
-]
-
-[[package]]
-name = "renderer-kit"
-version = "0.1.0"
-dependencies = [
- "ash",
- "glam",
- "itertools 0.10.5",
- "log",
- "slotmap",
- "truvis-asset",
- "truvis-gfx",
- "truvis-render-foundation",
- "truvis-render-loop",
- "truvis-render-runtime",
  "truvis-world",
  "vk-mem",
-]
-
-[[package]]
-name = "renderer-mode-pathtracer"
-version = "0.1.0"
-dependencies = [
- "ash",
- "enum-map",
- "glam",
- "imgui",
- "itertools 0.10.5",
- "log",
- "renderer-common",
- "renderer-kit",
- "slotmap",
- "truvis-descriptor-layout-macro",
- "truvis-descriptor-layout-trait",
- "truvis-gfx",
- "truvis-render-foundation",
- "truvis-render-graph",
- "truvis-render-runtime",
- "truvis-renderer-shader-binding",
- "truvis-shader-manifest",
- "truvis-world",
-]
-
-[[package]]
-name = "renderer-mode-raster"
-version = "0.1.0"
-dependencies = [
- "ash",
- "glam",
- "imgui",
- "renderer-common",
- "renderer-kit",
- "slotmap",
- "truvis-asset",
- "truvis-descriptor-layout-macro",
- "truvis-descriptor-layout-trait",
- "truvis-gfx",
- "truvis-render-foundation",
- "truvis-render-graph",
- "truvis-render-runtime",
- "truvis-renderer-shader-binding",
- "truvis-shader-binding",
- "truvis-shader-manifest",
- "truvis-world",
-]
-
-[[package]]
-name = "renderer-mode-rt"
-version = "0.1.0"
-dependencies = [
- "ash",
- "enum-map",
- "glam",
- "imgui",
- "itertools 0.10.5",
- "log",
- "renderer-common",
- "renderer-dlss",
- "renderer-kit",
- "slotmap",
- "truvis-descriptor-layout-macro",
- "truvis-descriptor-layout-trait",
- "truvis-gfx",
- "truvis-render-foundation",
- "truvis-render-graph",
- "truvis-render-runtime",
- "truvis-renderer-shader-binding",
- "truvis-shader-manifest",
- "truvis-utils",
- "truvis-world",
 ]
 
 [[package]]
@@ -5167,10 +5035,8 @@ dependencies = [
  "glam",
  "itertools 0.10.5",
  "log",
- "renderer-imgui",
  "renderer-kit",
  "truvis-gfx",
- "truvis-render-foundation",
  "truvis-render-graph",
  "truvis-render-loop",
  "truvis-render-runtime",
@@ -6353,10 +6219,8 @@ dependencies = [
  "glam",
  "itertools 0.10.5",
  "log",
- "renderer-imgui",
  "renderer-kit",
  "truvis-gfx",
- "truvis-render-foundation",
  "truvis-render-graph",
  "truvis-render-loop",
  "truvis-render-runtime",
@@ -6387,7 +6251,6 @@ dependencies = [
  "truvis-logs",
  "truvis-path",
  "truvis-render-loop",
- "truvis-render-runtime",
  "truvis-renderer",
  "truvis-scenes",
  "truvis-winit-host",
@@ -6437,7 +6300,6 @@ version = "0.1.0"
 dependencies = [
  "quote",
  "syn 2.0.111",
- "truvis-descriptor-layout-trait",
 ]
 
 [[package]]
@@ -6486,6 +6348,7 @@ dependencies = [
  "raw-window-handle",
  "serde_json",
  "tracy-client",
+ "truvis-descriptor-layout-macro",
  "truvis-descriptor-layout-trait",
  "truvis-streamline-binding",
  "truvis-vk-binding",
@@ -6508,16 +6371,6 @@ name = "truvis-path"
 version = "0.1.0"
 
 [[package]]
-name = "truvis-render-foundation"
-version = "0.1.0"
-dependencies = [
- "ash",
- "glam",
- "slotmap",
- "truvis-gfx",
-]
-
-[[package]]
 name = "truvis-render-graph"
 version = "0.1.0"
 dependencies = [
@@ -6527,7 +6380,7 @@ dependencies = [
  "slotmap",
  "tracy-client",
  "truvis-gfx",
- "truvis-render-foundation",
+ "vk-mem",
 ]
 
 [[package]]
@@ -6559,11 +6412,8 @@ dependencies = [
  "slotmap",
  "tracy-client",
  "truvis-asset",
- "truvis-descriptor-layout-macro",
- "truvis-descriptor-layout-trait",
  "truvis-gfx",
  "truvis-path",
- "truvis-render-foundation",
  "truvis-render-graph",
  "truvis-shader-binding",
  "truvis-world",
@@ -6571,34 +6421,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "truvis-render-thread"
-version = "0.1.0"
-dependencies = [
- "log",
- "truvis-render-loop",
-]
-
-[[package]]
 name = "truvis-renderer"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "bytemuck",
+ "enum-map",
  "glam",
  "imgui",
+ "itertools 0.10.5",
  "log",
- "renderer-common",
- "renderer-imgui",
  "renderer-kit",
- "renderer-mode-pathtracer",
- "renderer-mode-raster",
- "renderer-mode-rt",
  "slotmap",
  "truvis-asset",
  "truvis-gfx",
- "truvis-render-foundation",
  "truvis-render-graph",
  "truvis-render-loop",
  "truvis-render-runtime",
+ "truvis-renderer-shader-binding",
+ "truvis-shader-binding",
+ "truvis-shader-manifest",
+ "truvis-streamline-binding",
  "truvis-world",
 ]
 
@@ -6622,8 +6465,6 @@ dependencies = [
  "renderer-kit",
  "truvis-asset",
  "truvis-path",
- "truvis-render-runtime",
- "truvis-shader-binding",
  "truvis-world",
 ]
 
@@ -6701,7 +6542,6 @@ dependencies = [
  "log",
  "raw-window-handle",
  "truvis-render-loop",
- "truvis-render-thread",
  "windows-sys 0.61.2",
  "winit",
 ]
@@ -6714,7 +6554,6 @@ dependencies = [
  "indexmap 2.12.1",
  "slotmap",
  "truvis-asset",
- "truvis-shader-binding",
 ]
 
 [[package]]

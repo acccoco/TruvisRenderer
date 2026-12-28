@@ -114,16 +114,16 @@ scene revision。后续准备中断时新 pair 仍有 owner，成功确认只清
 ## 实现入口
 
 - [Prefab 数据结构](../../engine/runtime/e20-asset/truvis-asset/src/prefab.rs)
-- [AssetImports](../../engine/runtime/e40-render/truvis-render-runtime/src/assets/imports.rs)
+- [AssetImports](../../engine/runtime/e20-asset/truvis-asset/src/imports.rs)
+- [AssetRegistry](../../engine/runtime/e20-asset/truvis-asset/src/registry.rs)
 - [节点放入与编辑](../../engine/runtime/e30-world/truvis-world/src/game_world/nodes.rs)
 - [GameWorld](../../engine/runtime/e30-world/truvis-world/src/game_world/mod.rs)
-- [AssetSystem](../../engine/runtime/e40-render/truvis-render-runtime/src/assets/mod.rs)
-- [MaterialTable](../../engine/runtime/e40-render/truvis-render-runtime/src/assets/material_table.rs)
-- [RenderWorld](../../engine/runtime/e40-render/truvis-render-runtime/src/render_world/mod.rs)
-- [RenderInstanceTable](../../engine/runtime/e40-render/truvis-render-runtime/src/render_world/render_instance_table.rs)
+- [GpuAssetSystem](../../engine/runtime/e40-render/truvis-render-runtime/src/assets/mod.rs)
+- [GpuMaterialStore](../../engine/runtime/e40-render/truvis-render-runtime/src/assets/material_table.rs)
+- [BaseSceneServices / BaseSceneView](../../engine/runtime/e40-render/truvis-render-runtime/src/base_scene/mod.rs)
+- [RenderInstanceTable](../../engine/runtime/e40-render/truvis-render-runtime/src/base_scene/render_instance_table.rs)
 
-`RenderSceneView` 只暴露当前 FIF 可安全使用的 scene root、TLAS 和 draw 数据。源资产、实例编辑和
-GPU 同步只发生在各自的 Runtime phase。
+`BaseSceneView`（具体类型，无多余 trait）只暴露当前 FIF 可安全使用的 scene root、TLAS、slot 映射和天空倍率。源资产、实例编辑和 GPU 同步只发生在各自的 Runtime phase。
 
 ## 版本语义
 
@@ -153,6 +153,6 @@ CPU 句柄的 generation 防止槽位复用后旧引用命中新对象。编辑�
 Area 以 center/half_u/half_v 为权威，旋转和尺寸不另存缓存。
 
 `SceneSkyState` 拥有 enabled、texture、brightness 和语义 revision；有效倍率为 enabled ? brightness : 0。
-prepare 将倍率和 Sky revision 写入当前 FIF 的 CPU 渲染投影，通过 RenderSceneView 只读提供给 pass，
+prepare 将倍率和 Sky revision 写入当前 FIF 的 CPU 渲染投影，通过 `BaseSceneView` 只读提供给 pass，
 仍使用已有 RT push constant，不增加 shader ABI。关闭环境保留纹理资源，亮度改变不重建 importance distribution。
 Sky 语义 revision 与异步 distribution 发布版本独立，均参与各自消费者的历史判定。

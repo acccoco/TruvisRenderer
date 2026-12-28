@@ -1,4 +1,4 @@
-use truvis_render_foundation::render_view::RenderView;
+use truvis_render_runtime::RenderView;
 
 /// Renderer 层默认相机数据结构。
 ///

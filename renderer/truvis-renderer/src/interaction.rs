@@ -3,22 +3,21 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use renderer_common::effects::selection_outline::OutlineTarget;
 use renderer_kit::camera_controller::{
     CameraController, DragPanRayCastRequest, PivotRayCastRequest, WheelZoomRayCastRequest,
 };
-use renderer_kit::input_state::InputManager;
+use renderer_kit::input_state::InputState;
 use renderer_kit::picking::{CompletedPick, PickQuery, PickQueryId, PickRay, PickResult, WorldSubmeshSelection};
-use truvis_render_foundation::render_view::RenderView;
 use truvis_render_loop::input_event::InputEvent;
+use truvis_render_runtime::RenderView;
 use truvis_world::{GameWorld, LightTarget, NodeHandle, SceneEditError};
 
+use crate::effects::selection_outline::OutlineTarget;
 use crate::overlay::light::LightOverlay;
 use crate::transform_gizmo::TransformGizmo;
 use crate::view_accum::ViewAccumState;
 use crate::{SceneSelection, SelectionChange};
 
-/// 拖动期间锁定 CPU 对象；gizmo 自身不认识 scene handle。
 #[derive(Clone, Copy)]
 enum GizmoTarget {
     Node(NodeHandle),
@@ -56,17 +55,22 @@ enum PendingPickKind {
     ClickSelect { screen_pos: glam::Vec2 },
 }
 
-/// 异步拾取查询关联表与 Picking 调试面板诊断状态。
+/// Picking 调试面板只读诊断数据（从 `PickTracker` 拆分）。
+#[derive(Default)]
+pub(crate) struct PickDiagnostics {
+    pub(crate) total_time_s: f32,
+    pub(crate) last_screen_pos: Option<glam::Vec2>,
+    pub(crate) last_result: Option<PickResult>,
+    pub(crate) last_error: Option<String>,
+    pub(crate) last_cast_time_s: Option<f32>,
+}
+
+/// 异步拾取查询关联表。
 #[derive(Default)]
 pub(crate) struct PickTracker {
     next_query_id: u64,
     in_flight: HashMap<PickQueryId, PendingPickKind>,
     pending_click: Option<(PickRay, [f32; 2], glam::Vec2)>,
-    total_time_s: f32,
-    last_screen_pos: Option<glam::Vec2>,
-    last_result: Option<PickResult>,
-    last_error: Option<String>,
-    last_cast_time_s: Option<f32>,
 }
 
 impl PickTracker {
@@ -76,60 +80,25 @@ impl PickTracker {
         id
     }
 
-    pub(crate) fn update_time(&mut self, delta_time_s: f32) {
-        self.total_time_s += delta_time_s.max(0.0);
-    }
-
     pub(crate) fn clear_pending(&mut self) {
         self.pending_click = None;
         self.in_flight.clear();
-    }
-
-    fn request_click(&mut self, screen_pos: glam::Vec2, ray: Option<PickRay>, uv_norm: Option<[f32; 2]>) {
-        self.last_screen_pos = Some(screen_pos);
-        match (ray, uv_norm) {
-            (Some(ray), Some(uv_norm)) => {
-                self.pending_click = Some((ray, uv_norm, screen_pos));
-                self.last_error = None;
-            }
-            _ => {
-                self.pending_click = None;
-                self.last_result = None;
-                self.last_error = Some("click position is outside the viewport".to_owned());
-                self.last_cast_time_s = None;
-            }
-        }
     }
 
     pub(crate) fn has_pending_click(&self) -> bool {
         self.pending_click.is_some()
             || self.in_flight.values().any(|kind| matches!(kind, PendingPickKind::ClickSelect { .. }))
     }
-
-    pub(crate) fn last_screen_pos(&self) -> Option<glam::Vec2> {
-        self.last_screen_pos
-    }
-
-    pub(crate) fn last_cast_time_s(&self) -> Option<f32> {
-        self.last_cast_time_s
-    }
-
-    pub(crate) fn last_error(&self) -> Option<&str> {
-        self.last_error.as_deref()
-    }
-
-    pub(crate) fn last_result(&self) -> Option<&PickResult> {
-        self.last_result.as_ref()
-    }
 }
 
 /// 跨渲染模式共享的视口交互状态。
 pub(crate) struct ViewportInteraction {
     pub(crate) camera_controller: CameraController,
-    pub(crate) input: InputManager,
+    pub(crate) input: InputState,
     pub(crate) transform_gizmo: TransformGizmo,
     pub(crate) light_overlay: LightOverlay,
     pub(crate) pick_tracker: PickTracker,
+    pub(crate) pick_diagnostics: PickDiagnostics,
     pub(crate) view_accum: ViewAccumState,
     frame_view: RenderView,
     output_extent: ash::vk::Extent2D,
@@ -144,10 +113,11 @@ impl Default for ViewportInteraction {
         let frame_view = camera_controller.camera().render_view();
         Self {
             camera_controller,
-            input: InputManager::default(),
+            input: InputState::default(),
             transform_gizmo: TransformGizmo::default(),
             light_overlay: LightOverlay::default(),
             pick_tracker: PickTracker::default(),
+            pick_diagnostics: PickDiagnostics::default(),
             view_accum: ViewAccumState::default(),
             frame_view,
             output_extent: ash::vk::Extent2D::default(),
@@ -219,12 +189,7 @@ impl ViewportInteraction {
         }
     }
 
-    /// 将已完成 GPU 帧的异步拾取结果应用到相机控制器与权威选中状态。
-    /// 若选中状态变化，返回 `Some(change)` 以便宿主通知 `RendererClient`。
-    pub(crate) fn apply_completed_picks(
-        &mut self,
-        completed: Vec<CompletedPick>,
-    ) -> Vec<Option<SelectionChange>> {
+    pub(crate) fn apply_completed_picks(&mut self, completed: Vec<CompletedPick>) -> Vec<Option<SelectionChange>> {
         let mut selection_events = Vec::new();
         for pick in completed {
             let Some(kind) = self.pick_tracker.in_flight.remove(&pick.id) else {
@@ -252,10 +217,10 @@ impl ViewportInteraction {
                         }),
                         PickResult::Miss => None,
                     };
-                    self.pick_tracker.last_result = Some(pick.result);
-                    self.pick_tracker.last_error = None;
-                    self.pick_tracker.last_screen_pos = Some(screen_pos);
-                    self.pick_tracker.last_cast_time_s = Some(self.pick_tracker.total_time_s);
+                    self.pick_diagnostics.last_result = Some(pick.result);
+                    self.pick_diagnostics.last_error = None;
+                    self.pick_diagnostics.last_screen_pos = Some(screen_pos);
+                    self.pick_diagnostics.last_cast_time_s = Some(self.pick_diagnostics.total_time_s);
                     if self.apply_selection(change) {
                         selection_events.push(change);
                     }
@@ -265,7 +230,6 @@ impl ViewportInteraction {
         selection_events
     }
 
-    /// 返回 true 表示权威 selection 实际发生变化。
     pub(crate) fn apply_selection(&mut self, change: Option<SelectionChange>) -> bool {
         let selection = change.map(|change| match change {
             SelectionChange::Submesh { selection, .. } => SceneSelection::Submesh(selection),
@@ -290,7 +254,6 @@ impl ViewportInteraction {
         false
     }
 
-    /// 更新相机、Gizmo、灯光图标与点击拾取请求；返回本帧直接触发的 selection 变更。
     pub(crate) fn update(
         &mut self,
         world: &mut GameWorld,
@@ -299,7 +262,7 @@ impl ViewportInteraction {
         imgui_captures_mouse: bool,
     ) -> Vec<Option<SelectionChange>> {
         let mut selection_events = Vec::new();
-        self.pick_tracker.update_time(delta.as_secs_f32());
+        self.pick_diagnostics.total_time_s += delta.as_secs_f32().max(0.0);
         let viewport_size = glam::vec2(viewport_extent.width as f32, viewport_extent.height as f32);
         if viewport_size.min_element() <= 0.0 {
             self.cancel();
@@ -308,16 +271,16 @@ impl ViewportInteraction {
         }
 
         self.camera_controller.camera_mut().set_aspect_ratio(viewport_size.x / viewport_size.y);
-        let navigating = self.input.state().is_navigating();
+        let navigating = self.input.is_navigating();
         if self.active_gizmo_target.is_none() && self.focused {
-            self.camera_controller.update_with_wheel_zoom(self.input.state(), viewport_size, delta);
+            self.camera_controller.update_with_wheel_zoom(&self.input, viewport_size, delta);
         }
 
         let target = self.active_gizmo_target.or_else(|| self.selection.map(GizmoTarget::from_selection));
         let transform = target.and_then(|t| t.transform(world));
         let pointer_available = self.focused && !navigating && !imgui_captures_mouse;
         let gizmo_update = if self.active_gizmo_target.is_some() || pointer_available {
-            self.transform_gizmo.update(transform, self.camera_controller.camera(), self.input.state(), viewport_size)
+            self.transform_gizmo.update(transform, self.camera_controller.camera(), &self.input, viewport_size)
         } else {
             Default::default()
         };
@@ -336,10 +299,10 @@ impl ViewportInteraction {
 
         let camera = self.camera_controller.camera();
         self.light_overlay.project(world, camera, viewport_size);
-        let mouse = self.input.state().mouse_position();
+        let mouse = self.input.mouse_position();
         let screen_pos = glam::vec2(mouse[0] as f32, mouse[1] as f32);
-        if pointer_available && !gizmo_update.consumed && self.input.state().is_left_button_just_pressed() {
-            let press_pos = self.input.state().left_button_press_position;
+        if pointer_available && !gizmo_update.consumed && self.input.is_left_button_just_pressed() {
+            let press_pos = self.input.left_button_press_position;
             let press_screen = glam::vec2(press_pos[0] as f32, press_pos[1] as f32);
             if let Some(light_target) = self.light_overlay.hit_test(press_screen) {
                 let change = Some(SelectionChange::Light(light_target));
@@ -352,7 +315,19 @@ impl ViewportInteraction {
                 if ray.is_none() && self.apply_selection(None) {
                     selection_events.push(None);
                 }
-                self.pick_tracker.request_click(press_screen, ray, uv_norm);
+                self.pick_diagnostics.last_screen_pos = Some(press_screen);
+                match (ray, uv_norm) {
+                    (Some(ray), Some(uv_norm)) => {
+                        self.pick_tracker.pending_click = Some((ray, uv_norm, press_screen));
+                        self.pick_diagnostics.last_error = None;
+                    }
+                    _ => {
+                        self.pick_tracker.pending_click = None;
+                        self.pick_diagnostics.last_result = None;
+                        self.pick_diagnostics.last_error = Some("click position is outside the viewport".to_owned());
+                        self.pick_diagnostics.last_cast_time_s = None;
+                    }
+                }
             }
         }
 
@@ -371,7 +346,6 @@ impl ViewportInteraction {
         selection_events
     }
 
-    /// 收集本帧产生的全部待发送 GPU 拾取查询并登记关联表。
     pub(crate) fn drain_pending_queries(&mut self) -> Vec<PickQuery> {
         let mut queries = Vec::new();
         if let Some(req) = self.camera_controller.take_pending_pivot_raycast() {

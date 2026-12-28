@@ -20,7 +20,7 @@ use truvis_editor_bridge::protocol::{EditorRequest, EditorResponse};
 use truvis_logs::LogFilePath;
 use truvis_path::TruvisPath;
 use truvis_render_loop::init_env_with_log_file;
-use truvis_renderer::TruvisRenderer;
+use truvis_renderer::{RenderModeId, TruvisRenderer};
 use truvis_scenes::StartupOptions;
 use truvis_winit_host::{EmbeddedViewportRect, EmbeddedWinitHost};
 
@@ -288,15 +288,16 @@ impl TruvisDesktop {
             println!("{}", StartupOptions::usage("truvis-app"));
             return Ok(());
         }
-        if let Some(mode) = startup_options.mode.as_deref() {
-            if !TruvisRenderer::is_supported_mode_name(mode) {
-                anyhow::bail!(
+        let initial_mode = match startup_options.mode.as_deref() {
+            Some(mode) => Some(RenderModeId::parse(mode).ok_or_else(|| {
+                anyhow::anyhow!(
                     "unknown render mode {mode:?}; expected one of: {}\n\n{}",
-                    TruvisRenderer::supported_mode_names().join(", "),
+                    RenderModeId::ALL_NAMES.join(", "),
                     StartupOptions::usage("truvis-app")
-                );
-            }
-        }
+                )
+            })?),
+            None => None,
+        };
 
         init_env_with_log_file(LogFilePath::current_exe(TruvisPath::temp_dir()));
 
@@ -306,7 +307,6 @@ impl TruvisDesktop {
         let client_ports = wiring.client_ports;
         let desktop_command_sender = wiring.desktop_command_sender;
         let initial_scene = startup_options.scene;
-        let initial_mode = startup_options.mode;
 
         let app = tauri::Builder::default()
             .plugin(tauri_plugin_dialog::init())
@@ -328,7 +328,7 @@ impl TruvisDesktop {
                 };
                 let render_host = EmbeddedWinitHost::spawn(parent_window, move || {
                     let client = TruvisAppClient::new(client_ports, initial_scene);
-                    Box::new(TruvisRenderer::with_initial_mode(Box::new(client), initial_mode.as_deref()))
+                    Box::new(TruvisRenderer::with_initial_mode(Box::new(client), initial_mode))
                 })
                 .map_err(std::io::Error::other)?;
                 let editor_ipc = EditorIpc::start(app.handle().clone(), frontend_editor);

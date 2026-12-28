@@ -2,7 +2,7 @@ use ash::vk;
 use ash::vk::Handle;
 
 use crate::core::debug_messenger::DebugType;
-use crate::gfx::GfxSurfaceCtx;
+use crate::gfx::Gfx;
 
 pub struct GfxSurface {
     pub(crate) handle: vk::SurfaceKHR,
@@ -11,11 +11,11 @@ pub struct GfxSurface {
 
 impl GfxSurface {
     pub fn new(
-        ctx: GfxSurfaceCtx<'_>,
+        gfx: &Gfx,
         raw_display_handle: raw_window_handle::RawDisplayHandle,
         raw_window_handle: raw_window_handle::RawWindowHandle,
     ) -> Self {
-        let gfx_core = ctx.core();
+        let gfx_core = gfx.vk_core();
         let surface_pf = ash::khr::surface::Instance::new(&gfx_core.vk_entry, &gfx_core.instance.ash_instance);
 
         let surface = unsafe {
@@ -42,12 +42,12 @@ impl GfxSurface {
 // 访问器
 impl GfxSurface {
     /// 当前 swapchain 固定在 graphics family 使用，必须在窗口 surface 创建后验证 present 支持。
-    pub(crate) fn supports_graphics_queue(&self, ctx: GfxSurfaceCtx<'_>) -> bool {
+    pub(crate) fn supports_graphics_queue(&self, gfx: &Gfx) -> bool {
         unsafe {
             self.pf
                 .get_physical_device_surface_support(
-                    ctx.physical_device().vk_handle,
-                    ctx.physical_device().gfx_queue_family.queue_family_index,
+                    gfx.physical_device().vk_handle,
+                    gfx.physical_device().gfx_queue_family.queue_family_index,
                     self.handle,
                 )
                 .unwrap()
@@ -55,25 +55,25 @@ impl GfxSurface {
     }
 
     /// 实时获取 surface 的能力信息
-    pub fn get_capabilities(&self, ctx: GfxSurfaceCtx<'_>) -> vk::SurfaceCapabilitiesKHR {
+    pub fn get_capabilities(&self, gfx: &Gfx) -> vk::SurfaceCapabilitiesKHR {
         unsafe {
-            self.pf.get_physical_device_surface_capabilities(ctx.physical_device().vk_handle, self.handle).unwrap()
+            self.pf.get_physical_device_surface_capabilities(gfx.physical_device().vk_handle, self.handle).unwrap()
         }
     }
 
     /// 查询当前 surface 支持的颜色格式。
-    pub fn supported_formats(&self, ctx: GfxSurfaceCtx<'_>) -> Vec<vk::SurfaceFormatKHR> {
-        unsafe { self.pf.get_physical_device_surface_formats(ctx.physical_device().vk_handle, self.handle).unwrap() }
+    pub fn supported_formats(&self, gfx: &Gfx) -> Vec<vk::SurfaceFormatKHR> {
+        unsafe { self.pf.get_physical_device_surface_formats(gfx.physical_device().vk_handle, self.handle).unwrap() }
     }
 
     /// 查询当前 surface 支持的 present mode。
-    pub fn supported_present_modes(&self, ctx: GfxSurfaceCtx<'_>) -> Vec<vk::PresentModeKHR> {
+    pub fn supported_present_modes(&self, gfx: &Gfx) -> Vec<vk::PresentModeKHR> {
         unsafe {
-            self.pf.get_physical_device_surface_present_modes(ctx.physical_device().vk_handle, self.handle).unwrap()
+            self.pf.get_physical_device_surface_present_modes(gfx.physical_device().vk_handle, self.handle).unwrap()
         }
     }
 
-    pub fn destroy(mut self, _ctx: GfxSurfaceCtx<'_>) {
+    pub fn destroy(mut self) {
         if self.handle.is_null() {
             return;
         }

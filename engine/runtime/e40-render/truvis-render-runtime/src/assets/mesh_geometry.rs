@@ -1,6 +1,6 @@
 use ash::vk;
 
-use truvis_gfx::gfx::GfxResourceCtx;
+use truvis_gfx::gfx::Gfx;
 use truvis_gfx::raytracing::acceleration::GfxBlasInputInfo;
 use truvis_gfx::resources::layout::GfxVertexLayout;
 use truvis_gfx::resources::lifecycle::DestroyReason;
@@ -105,14 +105,13 @@ impl GpuGeometry {
 impl GpuGeometry {
     /// 显式销毁几何资源；调用者负责确保没有在飞命令继续读取这些 buffer。
     /// 按 vertex/index owner 顺序释放；不捕获 panic 继续处理剩余资源。
-    pub fn destroy_mut(&mut self, ctx: GfxResourceCtx<'_>, reason: DestroyReason) {
-        self.vertex_buffer.destroy_mut(ctx, reason);
-        self.index_buffer.destroy_mut(ctx, reason);
+    pub fn destroy_mut(&mut self, gfx: &Gfx, reason: DestroyReason) {
+        self.vertex_buffer.destroy_mut(gfx, reason);
+        self.index_buffer.destroy_mut(gfx, reason);
     }
 
-    /// 消费 owner 并销毁几何资源。
-    pub fn destroy(mut self, ctx: GfxResourceCtx<'_>, reason: DestroyReason) {
-        self.destroy_mut(ctx, reason);
+    pub fn destroy(mut self, gfx: &Gfx, reason: DestroyReason) {
+        self.destroy_mut(gfx, reason);
     }
 }
 

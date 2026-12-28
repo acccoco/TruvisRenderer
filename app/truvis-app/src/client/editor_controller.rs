@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use truvis_asset::AssetRegistry;
 use truvis_editor_bridge::{
     EditorRendererEndpoint, EditorRequestEnvelope,
     protocol::{
@@ -7,7 +8,6 @@ use truvis_editor_bridge::{
         SceneVersion, SelectionDto,
     },
 };
-use truvis_render_runtime::assets::AssetSystem;
 use truvis_renderer::{SceneSelection, SelectionChange};
 use truvis_world::{GameWorld, LightPatch, SceneEditError};
 
@@ -55,7 +55,7 @@ impl EditorController
     pub(crate) fn process_requests(
         &mut self,
         world: &mut GameWorld,
-        assets: &mut AssetSystem,
+        assets: &mut AssetRegistry,
         selection: Option<SceneSelection>,
     ) -> Option<SelectionChange>
     {
@@ -78,7 +78,7 @@ impl EditorController
     fn process_request(
         &self,
         world: &mut GameWorld,
-        assets: &mut AssetSystem,
+        assets: &mut AssetRegistry,
         selection: Option<SceneSelection>,
         envelope: EditorRequestEnvelope,
         change: &mut Option<SelectionChange>,
@@ -114,7 +114,7 @@ impl EditorController
 
     fn handle_query(
         world: &GameWorld,
-        assets: &AssetSystem,
+        assets: &AssetRegistry,
         selection: Option<SceneSelection>,
         query: EditorQuery,
     ) -> Result<EditorResponse, EditorError>
@@ -152,7 +152,7 @@ impl EditorController
 
     fn handle_command(
         world: &mut GameWorld,
-        assets: &mut AssetSystem,
+        assets: &mut AssetRegistry,
         command: EditorCommand,
         change: &mut Option<SelectionChange>,
     ) -> Result<EditorResponse, EditorError>

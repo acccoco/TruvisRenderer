@@ -9,19 +9,13 @@ use truvis_render_runtime::RenderRuntime;
 
 use crate::input_event::InputEvent;
 use crate::render_thread_control::{RenderThreadControl, RenderThreadInit};
-use crate::renderer::{Renderer, RendererInitCtx, RendererResizeCtx, RendererShutdownCtx};
+use crate::renderer::Renderer;
 
 /// 唯一合法的完整渲染生命周期与帧执行器。
-///
-/// `RenderLoop` 独占 `RenderRuntime`、待处理输入事件队列和一次性注入的具体 Renderer，
-/// 同时统一驱动外层 loop 与 init、frame、resize、shutdown 顺序。具体 Renderer 仍自行
-/// 持有 GUI、camera/input、overlay 和具体渲染子系统，并编排各阶段内部顺序。
 pub struct RenderLoop {
     render_runtime: Option<RenderRuntime>,
     input_events: Vec<InputEvent>,
     renderer: Box<dyn Renderer>,
-
-    /// 已应用的窗口 DPI；待处理事件只保留最终值，零尺寸暂停期间不创建 GPU 资源。
     scale_factor: f64,
     pending_scale_factor: Option<f64>,
 }
@@ -37,10 +31,6 @@ impl RenderLoop {
         }
     }
 
-    /// 在 OS RenderThread 内完成唯一一次初始化、固定帧循环和显式资源销毁。
-    ///
-    /// Renderer 必须由平台 factory 在当前线程内构造；窗口 owner 负责确保 raw handle
-    /// 始终有效，直到本方法退出且 `RenderRuntime` 已销毁全部 Vulkan surface 资源。
     pub fn run(control: Arc<RenderThreadControl>, init: RenderThreadInit, renderer: Box<dyn Renderer>) {
         tracy_client::set_thread_name!("RenderThread");
 
@@ -61,7 +51,6 @@ impl RenderLoop {
                 };
                 render_loop.push_input_event(event);
             }
-            // 输入可能持续到达；退出不应等待队列清空，也不再开始新的 resize/frame。
             if control.exit_requested() {
                 break;
             }
@@ -110,8 +99,6 @@ impl RenderLoop {
                     while render_loop.remaining_until_render().is_some_and(|remaining| !remaining.is_zero()) {
                         hint::spin_loop();
                     }
-
-                    // 自旋期间可能到达退出、输入或 resize；回到外层重新经过全部安全点后才能开始帧。
                     continue;
                 }
             }
@@ -125,18 +112,14 @@ impl RenderLoop {
         render_loop.shutdown();
     }
 
-    fn new_render_runtime(raw_display_handle: RawDisplayHandle) -> RenderRuntime {
+    fn new_render_runtime(raw_display_handle: RawDisplayHandle, enable_streamline: bool) -> RenderRuntime {
         let extra_instance_ext = ash_window::enumerate_required_extensions(raw_display_handle)
             .unwrap()
             .iter()
             .map(|ext| unsafe { CStr::from_ptr(*ext) })
             .collect();
 
-        RenderRuntime::new(extra_instance_ext)
-    }
-
-    fn destroy_render_runtime(render_runtime: RenderRuntime) {
-        render_runtime.destroy();
+        RenderRuntime::new(extra_instance_ext, enable_streamline)
     }
 
     fn init_after_window(
@@ -148,18 +131,13 @@ impl RenderLoop {
     ) {
         assert!(scale_factor.is_finite() && scale_factor > 0.0, "invalid initial window scale factor");
         self.scale_factor = scale_factor;
-        let mut render_runtime = Self::new_render_runtime(raw_display);
-        {
-            let initial_caps = self.renderer.initial_base_capabilities();
-            render_runtime.reconfigure_capabilities(initial_caps);
-            let runtime = render_runtime.init_after_window(raw_display, raw_window, window_size);
-            let mut renderer_ctx = RendererInitCtx {
-                runtime,
-                scale_factor,
-                window_size,
-            };
-            self.renderer.init(&mut renderer_ctx);
-        }
+        let enable_streamline = self.renderer.requires_streamline();
+        let mut render_runtime = Self::new_render_runtime(raw_display, enable_streamline);
+        let initial_caps = self.renderer.initial_base_capabilities();
+        render_runtime.reconfigure_capabilities(initial_caps);
+        let mut init_ctx = render_runtime.init_after_window(raw_display, raw_window, window_size, scale_factor);
+        self.renderer.init(&mut init_ctx);
+        drop(init_ctx);
         self.render_runtime = Some(render_runtime);
     }
 
@@ -190,18 +168,10 @@ impl RenderLoop {
             renderer.update(&mut update_ctx);
         }
 
-        // Renderer 可能在 update/UI 阶段改变内部 render extent。必须在 prepare/render graph 之前
-        // 同步 frame state，并让 renderer-owned targets 跟着重建。
         {
             let _span = tracy_client::span!("RenderLoop::sync_render_extent");
-            if let Some(runtime) = render_runtime.sync_render_extent() {
-                let image_extent = runtime.present.swapchain_image_info().image_extent;
-                let new_size = [image_extent.width, image_extent.height];
-                let mut renderer_ctx = RendererResizeCtx {
-                    runtime,
-                    window_size: new_size,
-                };
-                renderer.on_resize(&mut renderer_ctx);
+            if let Some(mut gpu_ctx) = render_runtime.sync_render_extent() {
+                renderer.on_resize(&mut gpu_ctx);
             }
         }
 
@@ -219,20 +189,20 @@ impl RenderLoop {
             return;
         }
 
-        let changed_nodes = {
+        {
             let _span = tracy_client::span!("RenderLoop::prepare_base");
             let frame_input = renderer.render_frame_input(render_runtime.frame_state());
-            render_runtime.prepare_base(&frame_input)
-        };
+            render_runtime.prepare_base(&frame_input);
+        }
         {
             let _span = tracy_client::span!("RenderLoop::prepare_render_world");
-            let mut prepare_ctx = render_runtime.prepare_world_phase(&changed_nodes);
-            renderer.prepare_render_world(&mut prepare_ctx);
+            let prepare_ctx = render_runtime.prepare_ctx();
+            renderer.prepare_render_world(&prepare_ctx);
         }
 
         {
             let _span = tracy_client::span!("RenderLoop::render");
-            let render_ctx = render_runtime.render_phase();
+            let render_ctx = render_runtime.render_ctx();
             let scene_submitted = renderer.render(&render_ctx);
             render_runtime.finish_rendered_frame(scene_submitted);
         }
@@ -257,7 +227,6 @@ impl RenderLoop {
         }
     }
 
-    /// 在帧间 GPU idle 安全点执行渲染模式切换与底座能力重配。
     fn apply_pending_reconfigure(&mut self) {
         if !self.renderer.has_pending_reconfigure() {
             return;
@@ -267,7 +236,6 @@ impl RenderLoop {
         self.renderer.reconfigure(&mut ctx);
     }
 
-    /// DPI 不依赖 swapchain resize；即使物理尺寸不变，也在新 ImGui frame 前交付一次最终值。
     fn apply_pending_scale_factor(&mut self) {
         let Some(scale_factor) = self.pending_scale_factor.take() else {
             return;
@@ -276,31 +244,22 @@ impl RenderLoop {
             return;
         }
         let runtime = self.render_runtime.as_mut().expect("RenderRuntime missing for scale factor update");
-        let mut ctx = runtime.resource_rebuild_phase();
+        let mut ctx = runtime.resource_rebuild_ctx();
         self.renderer.on_scale_factor_changed(scale_factor, &mut ctx);
         self.scale_factor = scale_factor;
     }
 
     fn recreate_swapchain_if_needed(&mut self, new_size: [u32; 2]) {
         let _span = tracy_client::span!("RenderLoop::recreate_swapchain_if_needed");
-        let Self {
-            render_runtime,
-            renderer,
-            ..
-        } = self;
-        let Some(runtime) = render_runtime
+        let Some(mut gpu_ctx) = self
+            .render_runtime
             .as_mut()
             .expect("RenderRuntime missing in RenderLoop::recreate_swapchain_if_needed")
             .handle_resize(new_size)
         else {
             return;
         };
-
-        let mut renderer_ctx = RendererResizeCtx {
-            runtime,
-            window_size: new_size,
-        };
-        renderer.on_resize(&mut renderer_ctx);
+        self.renderer.on_resize(&mut gpu_ctx);
     }
 
     fn remaining_until_render(&self) -> Option<Duration> {
@@ -320,15 +279,11 @@ impl RenderLoop {
     fn shutdown(&mut self) {
         if let Some(render_runtime) = self.render_runtime.as_mut() {
             render_runtime.wait_idle();
-
-            {
-                let runtime = render_runtime.shutdown_phase();
-                let mut renderer_ctx = RendererShutdownCtx { runtime };
-                self.renderer.shutdown(&mut renderer_ctx);
-            }
+            let mut gpu_ctx = render_runtime.gpu_resource_ctx();
+            self.renderer.shutdown(&mut gpu_ctx);
         }
         if let Some(render_runtime) = self.render_runtime.take() {
-            Self::destroy_render_runtime(render_runtime);
+            render_runtime.destroy();
         }
     }
 }

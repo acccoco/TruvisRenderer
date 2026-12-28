@@ -1,19 +1,11 @@
-use ash::vk;
-
-use truvis_gfx::gfx::GfxDeviceCtx;
-use truvis_render_foundation::frame_label::FrameLabel;
-use truvis_render_foundation::handles::GfxImageViewHandle;
+use truvis_gfx::gfx::Gfx;
+use truvis_render_graph::{GfxImageRegistry, GfxImageViewHandle};
 
 use crate::bindings::bindless_manager::{BindlessManager, BindlessSrvHandle};
 use crate::bindings::global_descriptor_sets::GlobalDescriptorSets;
 use crate::bindings::sampler_manager::RenderSamplerManager;
-use crate::resources::gfx_resource_registry::GfxResourceRegistry;
 
 /// shader-visible binding 系统的长期 owner。
-///
-/// 它只负责全局 descriptor set、bindless slot 和静态 sampler 的生命周期与更新。
-/// 资源对象本身仍由 `GfxResourceRegistry` 持有；这里在刷新 bindless descriptor 时
-/// 只临时借用资源 manager 查询 image view。
 pub struct ShaderBindingSystem {
     global_descriptor_sets: GlobalDescriptorSets,
     bindless_manager: BindlessManager,
@@ -21,11 +13,11 @@ pub struct ShaderBindingSystem {
 }
 
 impl ShaderBindingSystem {
-    pub fn new(ctx: GfxDeviceCtx<'_>, initial_frame_id: u64) -> Self {
+    pub fn new(gfx: &Gfx) -> Self {
         let _span = tracy_client::span!("ShaderBindingSystem::new");
-        let bindless_manager = BindlessManager::new(initial_frame_id);
-        let global_descriptor_sets = GlobalDescriptorSets::new(ctx);
-        let sampler_manager = RenderSamplerManager::new(ctx, global_descriptor_sets.static_sampler_target());
+        let bindless_manager = BindlessManager::new();
+        let global_descriptor_sets = GlobalDescriptorSets::new(gfx);
+        let sampler_manager = RenderSamplerManager::new(gfx, global_descriptor_sets.sampler_set());
 
         Self {
             global_descriptor_sets,
@@ -34,35 +26,29 @@ impl ShaderBindingSystem {
         }
     }
 
-    pub fn destroy(self, ctx: GfxDeviceCtx<'_>) {
-        let Self {
-            global_descriptor_sets,
-            bindless_manager: _,
-            sampler_manager,
-        } = self;
-        sampler_manager.destroy(ctx);
-        global_descriptor_sets.destroy(ctx);
+    pub fn destroy(self, gfx: &Gfx) {
+        self.sampler_manager.destroy(gfx);
+        self.global_descriptor_sets.destroy(gfx);
     }
 
     #[inline]
-    pub fn begin_frame(&mut self, current_frame_id: u64) {
-        self.bindless_manager.begin_frame(current_frame_id);
+    pub fn reclaim_retired_slots(&mut self, frame_id: u64) {
+        self.bindless_manager.reclaim_retired_slots(frame_id);
     }
 
     #[inline]
-    pub fn prepare_render_data(&mut self, ctx: GfxDeviceCtx<'_>, gfx_resource_registry: &GfxResourceRegistry) {
-        let bindless_target = self.global_descriptor_sets.bindless_target();
-        self.bindless_manager.prepare_render_data(ctx, gfx_resource_registry, bindless_target);
+    pub fn prepare_render_data(&mut self, gfx: &Gfx, images: &GfxImageRegistry) {
+        self.bindless_manager.prepare_render_data(gfx, images, self.global_descriptor_sets.bindless_set());
     }
 
     #[inline]
-    pub fn register_srv(&mut self, image_view_handle: GfxImageViewHandle) {
-        self.bindless_manager.register_srv(image_view_handle);
+    pub fn register_srv(&mut self, image_view_handle: GfxImageViewHandle, frame_id: u64) {
+        self.bindless_manager.register_srv(image_view_handle, frame_id);
     }
 
     #[inline]
-    pub fn unregister_srv(&mut self, image_view_handle: GfxImageViewHandle) {
-        self.bindless_manager.unregister_srv(image_view_handle);
+    pub fn unregister_srv(&mut self, image_view_handle: GfxImageViewHandle, frame_id: u64) {
+        self.bindless_manager.unregister_srv(image_view_handle, frame_id);
     }
 
     #[inline]
@@ -73,38 +59,5 @@ impl ShaderBindingSystem {
     #[inline]
     pub fn global_descriptor_sets(&self) -> &GlobalDescriptorSets {
         &self.global_descriptor_sets
-    }
-
-    #[inline]
-    pub fn view(&self) -> ShaderBindingView<'_> {
-        ShaderBindingView {
-            global_descriptor_sets: &self.global_descriptor_sets,
-        }
-    }
-}
-
-/// render/pass 阶段可见的只读 shader binding 视图。
-///
-/// 它只允许 pass 绑定全局 descriptor sets；固定管线资源必须由 pass-local descriptor 表达，
-/// 因此 render 阶段不暴露 bindless manager 或 image-view 到 slot 的查询能力。
-#[derive(Clone, Copy)]
-pub struct ShaderBindingView<'a> {
-    global_descriptor_sets: &'a GlobalDescriptorSets,
-}
-
-impl ShaderBindingView<'_> {
-    #[inline]
-    pub fn global_descriptor_sets(&self) -> &GlobalDescriptorSets {
-        self.global_descriptor_sets
-    }
-
-    #[inline]
-    pub fn global_set_layouts(&self) -> Vec<vk::DescriptorSetLayout> {
-        self.global_descriptor_sets.global_set_layouts()
-    }
-
-    #[inline]
-    pub fn global_sets(&self, frame_label: FrameLabel) -> Vec<vk::DescriptorSet> {
-        self.global_descriptor_sets.global_sets(frame_label)
     }
 }

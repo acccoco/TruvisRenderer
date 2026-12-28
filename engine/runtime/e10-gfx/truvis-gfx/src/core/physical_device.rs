@@ -27,7 +27,6 @@ pub struct GfxPhysicalDevice {
     pub(crate) _mem_props: vk::PhysicalDeviceMemoryProperties,
 
     pub(crate) gfx_queue_family: GfxQueueFamily,
-    pub(crate) compute_queue_family: Option<GfxQueueFamily>,
     pub(crate) transfer_queue_family: Option<GfxQueueFamily>,
 }
 
@@ -126,10 +125,6 @@ impl GfxPhysicalDevice {
             )
             .expect("Required queue family with graphics + compute and at least 2 queues is missing");
 
-            // 仅 Compute
-            let compute_queue_family =
-                find_queue_family("compute-only".to_string(), vk::QueueFlags::COMPUTE, vk::QueueFlags::GRAPHICS, 1);
-
             // 仅 Transfer
             let transfer_queue_family = find_queue_family(
                 "transfer-only".to_string(),
@@ -146,7 +141,6 @@ impl GfxPhysicalDevice {
                 rt_pipeline_props: rt_props,
                 _acc_struct_props: acc_props,
                 gfx_queue_family,
-                compute_queue_family,
                 transfer_queue_family,
                 _device_extensions: device_extensions,
             }

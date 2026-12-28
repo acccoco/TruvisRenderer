@@ -25,7 +25,7 @@ use winit::platform::windows::EventLoopBuilderExtWindows;
 use winit::window::{Window, WindowId};
 
 use truvis_render_loop::renderer::Renderer;
-use truvis_render_thread::{RenderThread, RendererFactory};
+use truvis_render_loop::{RenderThread, RendererFactory};
 
 use crate::input_adapter::WinitInputAdapter;
 use crate::win32::Win32RenderSurface;

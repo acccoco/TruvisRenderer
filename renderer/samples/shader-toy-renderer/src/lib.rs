@@ -1,7 +1,4 @@
-//! ShaderToy sample。
-
-pub mod shader_toy_pass;
-pub mod shader_toy_renderer;
-pub mod shader_toy_subsystem;
+mod shader_toy_pass;
+mod shader_toy_renderer;
 
 pub use shader_toy_renderer::ShaderToyRenderer;

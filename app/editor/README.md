@@ -22,8 +22,7 @@ Tauri WebView
                  -> GameWorld / AssetSystem / AssetImports
 ```
 
-Bridge、Renderer 和 RenderThread Client 都禁止依赖 Tauri。`EditorIpc` 不解释领域请求；controller 不实现
-`SubsystemLifecycle`。
+Bridge、Renderer 和 RenderThread Client 都禁止依赖 Tauri。`EditorIpc` 不解释领域请求。
 
 ## 协议与 IPC
 

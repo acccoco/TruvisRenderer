@@ -1,7 +1,7 @@
 use ash::vk;
 use ash::vk::Handle;
 
-use crate::{core::debug_messenger::DebugType, gfx::GfxDeviceCtx};
+use crate::{core::debug_messenger::DebugType, gfx::Gfx};
 
 /// Vulkan semaphore 的唯一所有者。
 ///
@@ -14,16 +14,16 @@ pub struct GfxSemaphore {
 
 // 创建与销毁
 impl GfxSemaphore {
-    pub fn new(ctx: GfxDeviceCtx<'_>, debug_name: &str) -> Self {
-        Self::new_internal(ctx, None, debug_name)
+    pub fn new(gfx: &Gfx, debug_name: &str) -> Self {
+        Self::new_internal(gfx, None, debug_name)
     }
 
-    pub fn new_timeline(ctx: GfxDeviceCtx<'_>, initial_value: u64, debug_name: &str) -> Self {
-        Self::new_internal(ctx, Some(initial_value), debug_name)
+    pub fn new_timeline(gfx: &Gfx, initial_value: u64, debug_name: &str) -> Self {
+        Self::new_internal(gfx, Some(initial_value), debug_name)
     }
 
-    fn new_internal(ctx: GfxDeviceCtx<'_>, initial_value: Option<u64>, debug_name: &str) -> Self {
-        let gfx_device = ctx.device();
+    fn new_internal(gfx: &Gfx, initial_value: Option<u64>, debug_name: &str) -> Self {
+        let gfx_device = gfx.gfx_device();
         let debug_name = debug_name.to_owned();
         let semaphore_type =
             if initial_value.is_some() { vk::SemaphoreType::TIMELINE } else { vk::SemaphoreType::BINARY };
@@ -45,7 +45,7 @@ impl GfxSemaphore {
         semaphore
     }
     #[inline]
-    pub fn destroy(mut self, ctx: GfxDeviceCtx<'_>) {
+    pub fn destroy(mut self, gfx: &Gfx) {
         if self.semaphore.is_null() {
             return;
         }
@@ -54,9 +54,8 @@ impl GfxSemaphore {
             self.debug_name,
             self.semaphore.as_raw()
         );
-        let gfx_device = ctx.device();
         unsafe {
-            gfx_device.destroy_semaphore(self.semaphore, None);
+            gfx.gfx_device().destroy_semaphore(self.semaphore, None);
         }
         self.semaphore = vk::Semaphore::null();
     }
@@ -79,9 +78,9 @@ impl GfxSemaphore {
 // 工具函数
 impl GfxSemaphore {
     #[inline]
-    pub fn wait_timeline(&self, ctx: GfxDeviceCtx<'_>, timeline_value: u64, timeout_ns: u64) {
+    pub fn wait_timeline(&self, gfx: &Gfx, timeline_value: u64, timeout_ns: u64) {
         assert_eq!(self.semaphore_type, vk::SemaphoreType::TIMELINE, "binary semaphore cannot be host-waited");
-        let gfx_device = ctx.device();
+        let gfx_device = gfx.gfx_device();
         unsafe {
             let wait_semaphore = [self.semaphore];
             let wait_info = vk::SemaphoreWaitInfo::default()

@@ -1,16 +1,6 @@
 use ash::vk;
 
-use truvis_descriptor_layout_macro::DescriptorBinding;
-
-#[derive(Copy, Clone)]
-pub struct StaticSamplerDescriptorTarget {
-    pub set: vk::DescriptorSet,
-}
-
-#[derive(Copy, Clone)]
-pub struct BindlessDescriptorTarget {
-    pub set: vk::DescriptorSet,
-}
+use truvis_gfx::descriptors::DescriptorBinding;
 
 #[derive(DescriptorBinding)]
 pub struct StaticDescriptorBinding {
