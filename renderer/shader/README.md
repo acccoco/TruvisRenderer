@@ -1,7 +1,7 @@
 # Renderer Shader
 
 `renderer/shader/` 是所有 Renderer 侧 shader 源码和 Renderer Rust binding 的唯一物理根目录。Rust crate 仍按
-`renderer-passes`、`renderer-imgui`、`renderer-subsystems` 和 sample 分工，但 shader package 按相同依赖、include roots、增量失效
+`renderer-common`、`renderer-imgui`、`renderer-mode-*` 和 sample 分工，但 shader package 按相同依赖、include roots、增量失效
 范围和发布边界组织，不跟随 Rust crate 目录拆散。
 
 ## 目录职责
@@ -66,13 +66,13 @@ vertex SoA 的 tangent 起点按 16 字节对齐，不把紧凑 float3 当成 16
 `GpuScene` 为 112 字节，实例数组地址在 56，解析光版本在 76，天空分布地址在 88。
 实时与离线 RT push constants 各为 36、32 字节，解析光开关均在 16；实时不再包含采样 jitter，离线末尾的 float2 jitter 在 24。
 表面发射只在命中时累加，共享场景无需额外的发光几何采样表。
-Phong 的 push constants 为 16 字节，字段 offset 为 0/4/8/12；frame/scene root 使用全局 descriptor，
-不再传入 UBO device address。唯一顶点入口为 `raster/phong3d.vs.slang`，复用 `PhongVertex` 读取顶点 UV。
+延迟 PBR 光栅化包含 `raster/shadow.slang`、`raster/gbuffer.slang` 与 `raster/deferred_lighting.slang`；
+异步拾取包含 `picking/ray_query_pick.slang` 与 `picking/raster_id_pick.slang`（共用 `abi/renderer/render_passes/picking/mod.slangi`）。
+选中描边 `MaskPushConstant` 直接携带 64 字节世界矩阵 `float4x4 model`，不再依赖 `GpuScene`。
 
 生成的 host binding 使用自身自然对齐（MaterialTexture/PbrMaterial 为 4，Geometry 为 8），
 上传 buffer/device address 满足 shader 的访问对齐；字段 offset 和数组 stride 必须与 SPIR-V 一致。
-2026-09-17 已对照生成 binding 与 `spirv-dis`，并通过当前全部 28 个 shader 的
-`spirv-val --uniform-buffer-standard-layout`。新增/调整字段仍需重新生成和检查。
+当前全部 30 个 shader 均已通过 `spirv-val --uniform-buffer-standard-layout` 与 `spirv-dis` 布局核对。新增/调整字段仍需重新生成和检查。
 
 realtime/offline 的 closest-hit 入口共用 `lib/renderer/realtime_rt/surface_hit.slangi`；
 两者的 `MaterialType`、`RtSurfaceHit`、`RtTracePayload` 与 `ShadowMissPayload` 只定义在

@@ -7,10 +7,10 @@ Rust binding 公共生成工具位于 `engine/tools/`，运行时和工具共用
 ## 源码职责
 
 - `abi/engine/`：Engine 的 Rust / Slang 共享 ABI。`binding`、`bindless`、`frame`、`geometry`、`light`、
-  `material`、`scene` 是公共契约，`raycast` 是 Engine runtime 自有 pass ABI。
+  `material`、`scene` 是公共契约。
 - `lib/engine/`：只在 Slang 领域复用的 Engine 通用算法，不生成 Rust binding；不得依赖 Renderer ABI、
   Renderer descriptor 或 `renderer/shader`。
-- `entry/`：Engine runtime 自有 shader entry，目前只包含同步 raycast。
+- `entry/`：保留空目录占位（`.gitkeep`）；同步 raycast shader 已移除，拾取统一迁移到 `renderer/shader/entry/renderer/picking/`。
 - `truvis-shader-binding/`：`engine::*` 与 canonical Slang 基础类型的 Rust binding owner。
 - `../tools/truvis-shader-binding-codegen/`：Engine/Renderer binding 共用的 bindgen 执行、类型重命名、namespace
   注入、内容 hash 与 write-if-changed 实现；header、include roots 和输出路径来自 manifest。

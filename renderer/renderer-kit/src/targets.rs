@@ -65,7 +65,8 @@ impl PerFrameImageSet
         });
 
         // 不捕获 transition：submit/wait 异常不能证明这组 image 已不再被 GPU 使用。
-        transition_images_to_general(immediate_ctx, &images, &format!("transfer-{}-layout", desc.name_prefix));
+        let aspect = aspect_for_format(desc.format);
+        transition_images_to_general(immediate_ctx, &images, aspect, &format!("transfer-{}-layout", desc.name_prefix));
 
         // view 生命周期由 `GfxResourceRegistry` 跟随 image 释放。owner 只保存 view handle；
         // pass-local descriptor 在 command recording 时按值写入，不形成额外的长期资源 owner。
@@ -79,7 +80,7 @@ impl PerFrameImageSet
             target.views[*frame_label] = gfx_resource_registry.get_or_create_image_view(
                 device_ctx,
                 target.images[*frame_label],
-                GfxImageViewDesc::new_2d(desc.format, vk::ImageAspectFlags::COLOR),
+                GfxImageViewDesc::new_2d(desc.format, aspect),
                 format!("{}-{}-{}", desc.name_prefix, frame_label, frame_id),
             );
         }
@@ -162,9 +163,11 @@ impl SingleImageTarget
     ) -> Self
     {
         let image = desc.create_image(resource_ctx, format!("{}-{}", desc.name_prefix, frame_id));
+        let aspect = aspect_for_format(desc.format);
         transition_images_to_general(
             immediate_ctx,
             std::slice::from_ref(&image),
+            aspect,
             &format!("transfer-{}-layout", desc.name_prefix),
         );
 
@@ -178,7 +181,7 @@ impl SingleImageTarget
         target.view = gfx_resource_registry.get_or_create_image_view(
             device_ctx,
             image_handle,
-            GfxImageViewDesc::new_2d(desc.format, vk::ImageAspectFlags::COLOR),
+            GfxImageViewDesc::new_2d(desc.format, aspect),
             format!("{}-{}", desc.name_prefix, frame_id),
         );
 
@@ -262,9 +265,28 @@ impl TargetImageDesc<'_>
     }
 }
 
-fn transition_images_to_general(immediate_ctx: GfxImmediateCtx<'_>, images: &[GfxImage], label: &str)
+fn aspect_for_format(format: vk::Format) -> vk::ImageAspectFlags
 {
-    // storage target 在本项目里以 GENERAL 作为初始稳定布局，
+    match format {
+        vk::Format::D16_UNORM | vk::Format::D32_SFLOAT | vk::Format::X8_D24_UNORM_PACK32 => {
+            vk::ImageAspectFlags::DEPTH
+        }
+        vk::Format::S8_UINT => vk::ImageAspectFlags::STENCIL,
+        vk::Format::D16_UNORM_S8_UINT | vk::Format::D24_UNORM_S8_UINT | vk::Format::D32_SFLOAT_S8_UINT => {
+            vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL
+        }
+        _ => vk::ImageAspectFlags::COLOR,
+    }
+}
+
+fn transition_images_to_general(
+    immediate_ctx: GfxImmediateCtx<'_>,
+    images: &[GfxImage],
+    aspect: vk::ImageAspectFlags,
+    label: &str,
+)
+{
+    // target 在本项目里以 GENERAL 作为初始稳定布局，
     // 后续精确读写状态由 RenderGraph 在每帧导入后继续接管。
     immediate_ctx.one_time_exec(
         |cmd| {
@@ -276,7 +298,7 @@ fn transition_images_to_general(immediate_ctx: GfxImmediateCtx<'_>, images: &[Gf
                         .src_mask(vk::PipelineStageFlags2::TOP_OF_PIPE, vk::AccessFlags2::empty())
                         .dst_mask(vk::PipelineStageFlags2::BOTTOM_OF_PIPE, vk::AccessFlags2::empty())
                         .layout_transfer(vk::ImageLayout::UNDEFINED, vk::ImageLayout::GENERAL)
-                        .image_aspect_flag(vk::ImageAspectFlags::COLOR)
+                        .image_aspect_flag(aspect)
                 })
                 .collect_vec();
 

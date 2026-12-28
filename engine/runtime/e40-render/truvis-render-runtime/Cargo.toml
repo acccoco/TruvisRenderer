@@ -11,7 +11,6 @@ truvis-render-graph = { workspace = true }
 truvis-render-foundation = { workspace = true }
 truvis-world = { workspace = true }
 truvis-path = { workspace = true }
-truvis-shader-manifest = { workspace = true }
 truvis-descriptor-layout-macro = { workspace = true }
 truvis-descriptor-layout-trait = { workspace = true }
 ash = { workspace = true }
@@ -19,7 +18,6 @@ glam = { workspace = true }
 bytemuck = { workspace = true }
 tracy-client = { workspace = true }
 itertools = { workspace = true }
-enum-map = { workspace = true }
 log = { workspace = true }
 raw-window-handle = { workspace = true }
 slotmap = { workspace = true }

@@ -1,247 +1,56 @@
-use std::env;
+//! Truvis 顶层多渲染模式宿主协调器。
+//!
+//! 仅聚合五个职责正交的子对象：`ModeSlot`、`ViewportInteraction`、`SharedPresentation`、`TruvisOverlayUi` 与 `client`。
 
-use truvis_render_foundation::render_view::RenderView;
-use truvis_render_graph::render_graph::{RenderGraphBuilder, RgSemaphoreInfo};
+use std::time::Duration;
+
+use renderer_imgui::FrameStatsOverlayData;
+use truvis_render_foundation::capabilities::BaseCapabilities;
 use truvis_render_loop::input_event::InputEvent;
 use truvis_render_loop::renderer::{Renderer, RendererInitCtx, RendererResizeCtx, RendererShutdownCtx};
-use truvis_render_runtime::ray_cast::{RayCastRay, RayCastResult};
+use truvis_render_runtime::state::frame_state::FrameRenderState;
 use truvis_render_runtime::{
-    RenderFrameInput, RenderRuntimeRayCastCtx, RenderRuntimeRenderCtx, RenderRuntimeResizeCtx, RenderRuntimeUpdateCtx,
-};
-use truvis_render_runtime::selection::WorldSubmeshSelection;
-use truvis_renderer_shader_binding::gpu::renderer::render_passes::realtime_rt::DLSS_MOTION_VECTOR_INVALID_VALUE;
-use truvis_utils::ConfigUtils;
-use truvis_world::{GameWorld, LightTarget, SceneEditError, NodeHandle};
-
-use renderer_dlss::{Dlss, DlssOptions, DlssSrMode};
-use renderer_imgui::{FrameStatsOverlayData, ImGuiSubsystem};
-use renderer_kit::camera_controller::CameraController;
-use renderer_kit::debug_image::DebugImageSelection;
-use renderer_kit::input_state::InputManager;
-use renderer_kit::subsystem::{SubsystemLifecycle, SubsystemRenderCtx};
-use renderer_subsystems::{
-    OfflineRenderSubsystem, PathTracingCommonSettings, RealtimeRenderSubsystem, RenderMode, SdrPostProcess,
+    RenderFrameInput, RenderRuntimePrepareCtx, RenderRuntimeReconfigureCtx, RenderRuntimeRenderCtx,
+    RenderRuntimeResizeCtx, RenderRuntimeUpdateCtx,
 };
 
-use crate::overlay::{
-    DebugImageSelectionData, RaycastOverlayData, RenderControlsData, TruvisOverlayFrame, TruvisOverlayOptions,
-    TruvisOverlayUi,
-};
-use crate::overlay::viewport::ViewportOverlaySubsystem;
+use crate::interaction::ViewportInteraction;
+use crate::mode_slot::ModeSlot;
+use crate::overlay::{TruvisOverlayOptions, TruvisOverlayUi};
+use crate::presentation::SharedPresentation;
 use crate::renderer_client::RendererClient;
-use crate::selection_outline::SelectionOutlineSubsystem;
-use crate::transform_gizmo::TransformGizmo;
-use crate::view_accum::ViewAccumState;
-use crate::{SceneSelection, SelectionChange, overlay::light::LightOverlay};
 
 pub struct TruvisRenderer {
-    imgui: ImGuiSubsystem,
-    /// 主 overlay 的布局缩放；字体和 ImGui 全局 style 仍由 ImGuiSubsystem 独立管理。
-    ui_scale: f32,
-    debug_image_selection: DebugImageSelection,
-    realtime: RealtimeRenderSubsystem,
-    offline: OfflineRenderSubsystem,
-    sdr_post_process: SdrPostProcess,
-    selection_outline: SelectionOutlineSubsystem,
-    transform_gizmo: TransformGizmo,
-    viewport_overlay: ViewportOverlaySubsystem,
-    /// 与本帧 prepare 共用的相机快照；after_prepare 相机调整留待下一帧。
-    frame_view: RenderView,
-    output_extent: ash::vk::Extent2D,
-    path_tracing_common_settings: PathTracingCommonSettings,
-    render_mode: RenderMode,
-    camera_controller: CameraController,
-    input: InputManager,
+    mode_slot: ModeSlot,
+    interaction: ViewportInteraction,
+    presentation: SharedPresentation,
     overlay_ui: TruvisOverlayUi,
-    click_ray_cast_probe: ClickRayCastProbe,
-    selection: Option<SceneSelection>,
-    active_gizmo_target: Option<GizmoTarget>,
-    light_overlay: LightOverlay,
-    focused: bool,
-    dlss: Dlss,
-    view_accum: ViewAccumState,
-
-    /// App 提供、RenderThread 独占的 CPU scene 与 Editor 业务 Client。
     client: Box<dyn RendererClient>,
 }
 
-/// 当前 render 调用的主视图候选；对应 batch 提交返回前不改变子系统历史。
-enum MainViewCommit {
-    Realtime(renderer_subsystems::realtime::RealtimeFrameCommit),
-    Offline(renderer_subsystems::offline::OfflineFrameCommit),
-}
-
-/// 拖动期间锁定 CPU 对象；gizmo 自身不认识 scene handle。
-#[derive(Clone, Copy)]
-enum GizmoTarget {
-    Node(NodeHandle),
-    Light(LightTarget),
-}
-
-impl GizmoTarget {
-    fn from_selection(selection: SceneSelection) -> Self {
-        match selection {
-            SceneSelection::Submesh(value) => Self::Node(value.node),
-            SceneSelection::Node(node) => Self::Node(node),
-            SceneSelection::Light(value) => Self::Light(value),
-        }
-    }
-
-    fn transform(self, world: &GameWorld) -> Option<glam::Mat4> {
-        match self {
-            Self::Node(handle) => world.node(handle).map(|node| node.world_transform),
-            Self::Light(target) => world.light_position(target).map(glam::Mat4::from_translation),
-        }
-    }
-
-    fn apply(self, world: &mut GameWorld, transform: glam::Mat4) -> Result<(), SceneEditError> {
-        match self {
-            Self::Node(handle) => world.set_world_transform(handle, transform),
-            Self::Light(target) => world.update_light_position(target, transform.w_axis.truncate()),
-        }
-    }
-}
-
 impl TruvisRenderer {
-    fn initial_dlss_options() -> DlssOptions {
-        let mut options = DlssOptions::default();
-        if let Some(mode) = env::var("TRUVIS_DLSS_SR_MODE").ok().as_deref().and_then(DlssSrMode::from_config_value) {
-            options.dlss_sr_mode = mode;
-        }
-        if let Some(enabled) = env::var("TRUVIS_DLSS_RR").ok().as_deref().and_then(ConfigUtils::parse_bool_env) {
-            options.dlss_rr_enabled = enabled;
-        }
-        options
+    pub fn new(client: Box<dyn RendererClient>) -> Self {
+        Self::with_initial_mode(client, None)
     }
 
-    /// 使用 App 注入的 Client 构造渲染侧业务状态。
-    pub fn new(client: Box<dyn RendererClient>) -> Self {
-        let camera_controller = CameraController::default();
-        let frame_view = camera_controller.camera().render_view();
+    pub fn with_initial_mode(client: Box<dyn RendererClient>, initial_mode: Option<&str>) -> Self {
         Self {
-            imgui: Default::default(),
-            ui_scale: 1.0,
-            debug_image_selection: Default::default(),
-            realtime: Default::default(),
-            offline: Default::default(),
-            sdr_post_process: Default::default(),
-            selection_outline: Default::default(),
-            transform_gizmo: Default::default(),
-            viewport_overlay: Default::default(),
-            frame_view,
-            output_extent: Default::default(),
-            path_tracing_common_settings: Default::default(),
-            render_mode: Default::default(),
-            camera_controller,
-            input: Default::default(),
-            overlay_ui: Default::default(),
-            click_ray_cast_probe: Default::default(),
-            selection: None,
-            active_gizmo_target: None,
-            light_overlay: Default::default(),
-            focused: true,
-            dlss: Dlss::new(DLSS_MOTION_VECTOR_INVALID_VALUE),
-            view_accum: Default::default(),
+            mode_slot: ModeSlot::new(initial_mode),
+            interaction: ViewportInteraction::default(),
+            presentation: SharedPresentation::default(),
+            overlay_ui: TruvisOverlayUi::default(),
             client,
         }
     }
-}
 
-pub(crate) struct ClickRayCastProbe {
-    total_time_s: f32,
-    pending_ray: Option<RayCastRay>,
-    pending_screen_pos: Option<glam::Vec2>,
-    last_screen_pos: Option<glam::Vec2>,
-    last_result: Option<RayCastResult>,
-    last_error: Option<String>,
-    last_cast_time_s: Option<f32>,
-}
-
-impl Default for ClickRayCastProbe {
-    fn default() -> Self {
-        Self {
-            total_time_s: 0.0,
-            pending_ray: None,
-            pending_screen_pos: None,
-            last_screen_pos: None,
-            last_result: None,
-            last_error: None,
-            last_cast_time_s: None,
-        }
-    }
-}
-
-impl ClickRayCastProbe {
-    fn clear_pending(&mut self) {
-        self.pending_ray = None;
-        self.pending_screen_pos = None;
+    pub fn is_supported_mode_name(name: &str) -> bool {
+        ModeSlot::matches_supported_name(name)
     }
 
-    fn update_time(&mut self, delta_time_s: f32) {
-        self.total_time_s += delta_time_s.max(0.0);
+    pub fn supported_mode_names() -> Vec<&'static str> {
+        ModeSlot::supported_mode_names()
     }
 
-    fn request_cast(&mut self, screen_pos: glam::Vec2, ray: Option<RayCastRay>) {
-        self.last_screen_pos = Some(screen_pos);
-        match ray {
-            Some(ray) => {
-                self.pending_ray = Some(ray);
-                self.pending_screen_pos = Some(screen_pos);
-                self.last_error = None;
-            }
-            None => {
-                self.pending_ray = None;
-                self.pending_screen_pos = None;
-                self.last_result = None;
-                self.last_error = Some("click position is outside the viewport".to_owned());
-                self.last_cast_time_s = None;
-            }
-        }
-    }
-
-    fn take_pending_cast(&mut self) -> Option<(RayCastRay, glam::Vec2)> {
-        let ray = self.pending_ray.take()?;
-        let screen_pos = self.pending_screen_pos.take().expect("pending raycast missing screen position");
-        Some((ray, screen_pos))
-    }
-
-    fn finish_cast(&mut self, screen_pos: glam::Vec2, result: Result<RayCastResult, String>) {
-        match result {
-            Ok(result) => {
-                self.last_result = Some(result);
-                self.last_error = None;
-            }
-            Err(err) => {
-                self.last_result = None;
-                self.last_error = Some(err);
-            }
-        }
-        self.last_screen_pos = Some(screen_pos);
-        self.last_cast_time_s = Some(self.total_time_s);
-    }
-
-    pub(crate) fn has_pending_cast(&self) -> bool {
-        self.pending_ray.is_some()
-    }
-
-    pub(crate) fn last_screen_pos(&self) -> Option<glam::Vec2> {
-        self.last_screen_pos
-    }
-
-    pub(crate) fn last_cast_time_s(&self) -> Option<f32> {
-        self.last_cast_time_s
-    }
-
-    pub(crate) fn last_error(&self) -> Option<&str> {
-        self.last_error.as_deref()
-    }
-
-    pub(crate) fn last_result(&self) -> Option<&RayCastResult> {
-        self.last_result.as_ref()
-    }
-}
-
-impl TruvisRenderer {
     pub fn overlay_options(&self) -> &TruvisOverlayOptions {
         self.overlay_ui.options()
     }
@@ -249,235 +58,104 @@ impl TruvisRenderer {
     pub fn overlay_options_mut(&mut self) -> &mut TruvisOverlayOptions {
         self.overlay_ui.options_mut()
     }
-
-    fn cast_single_ray(ctx: &mut RenderRuntimeRayCastCtx<'_>, ray: RayCastRay) -> Result<RayCastResult, String> {
-        ctx.cast_sync(std::slice::from_ref(&ray))
-            .map_err(|err| err.to_string())
-            .map(|mut results| results.pop().expect("single raycast result missing"))
-    }
-
-    fn selection_from_raycast_result(result: &Result<RayCastResult, String>) -> Option<WorldSubmeshSelection> {
-        match result {
-            Ok(RayCastResult::Hit(hit)) => Some(WorldSubmeshSelection {
-                node: hit.node,
-                mesh: hit.mesh,
-                submesh_index: hit.submesh_index,
-            }),
-            Ok(RayCastResult::Miss) | Err(_) => None,
-        }
-    }
-
-    /// 所有选择来源共用提交入口；通知材质不进入权威 selection。
-    fn commit_selection(&mut self, change: Option<SelectionChange>) {
-        let selection = change.map(|change| match change {
-            SelectionChange::Submesh { selection, .. } => SceneSelection::Submesh(selection),
-            SelectionChange::Light(target) => SceneSelection::Light(target),
-            SelectionChange::Node(node) => SceneSelection::Node(node),
-        });
-        self.click_ray_cast_probe.clear_pending();
-        if self.selection == selection {
-            return;
-        }
-        self.selection = selection;
-        self.active_gizmo_target = None;
-        self.transform_gizmo.cancel_drag();
-        self.client.on_selection_changed(change);
-    }
-
-    fn clear_stale_selection(&mut self, world: &GameWorld) {
-        if self.selection.is_some_and(|selection| !selection.is_valid(world)) {
-            self.cancel_interaction();
-            self.commit_selection(None);
-        }
-    }
-
-    fn cancel_interaction(&mut self) {
-        self.active_gizmo_target = None;
-        self.transform_gizmo.cancel_drag();
-        self.input.reset();
-        self.camera_controller.cancel_interaction();
-        self.click_ray_cast_probe.clear_pending();
-    }
-
-    /// 两种 render mode 共用 overlay 顺序；pass 只借用各自 owner 的本帧资源。
-    fn contribute_overlays<'a>(
-        &'a self,
-        graph: &mut RenderGraphBuilder<'a>,
-        ctx: &'a RenderRuntimeRenderCtx<'a>,
-        present_image: truvis_render_graph::render_graph::RgImageHandle,
-        subsystem_ctx: &'a SubsystemRenderCtx<'a>,
-    ) {
-        let extent = ctx.present.swapchain_image_info().image_extent;
-        self.selection_outline.contribute_passes(
-            graph,
-            ctx,
-            present_image,
-            extent,
-            self.selection.and_then(SceneSelection::submesh),
-        );
-        self.viewport_overlay.contribute_passes(graph, ctx, present_image);
-        self.imgui.contribute_passes(graph, subsystem_ctx, present_image, extent);
-    }
 }
 
 impl Renderer for TruvisRenderer {
-    fn init(&mut self, ctx: &mut RendererInitCtx<'_>) {
-        self.render_mode = RenderMode::initial_from_env();
-        self.ui_scale = ctx.scale_factor as f32;
-        self.imgui.set_hidpi_factor(ctx.scale_factor);
-        self.imgui.set_display_size(ctx.window_size);
+    fn initial_base_capabilities(&self) -> BaseCapabilities {
+        self.mode_slot.initial_capabilities()
+    }
 
+    fn has_pending_reconfigure(&self) -> bool {
+        self.mode_slot.has_pending_switch()
+    }
+
+    fn reconfigure(&mut self, ctx: &mut RenderRuntimeReconfigureCtx<'_>) {
+        if self.mode_slot.apply_pending_switch(ctx) {
+            self.presentation.post_process.notify_mode_switched();
+            self.interaction.on_mode_switched();
+        }
+    }
+
+    fn init(&mut self, ctx: &mut RendererInitCtx<'_>) {
         self.client.initialize(
             ctx.runtime.world,
             ctx.runtime.assets,
             ctx.runtime.imports,
-            self.camera_controller.camera_mut(),
+            self.interaction.camera_controller.camera_mut(),
         );
-        self.frame_view = self.camera_controller.camera().render_view();
-        self.output_extent = ctx.runtime.present.swapchain_image_info().image_extent;
-        self.dlss
-            .init(
-                &mut ctx.runtime,
-                Self::initial_dlss_options(),
-                self.render_mode == RenderMode::Realtime,
-            )
-            .expect("DLSS init configuration failed");
+        self.interaction
+            .set_output_extent(ctx.runtime.present.swapchain_image_info().image_extent);
 
-        // Renderer 持有初始化顺序：场景 CPU 状态先就绪，再依次创建具体渲染资源。
-        self.realtime.init(&mut ctx.runtime);
-        self.offline.init(&mut ctx.runtime);
-        self.sdr_post_process.init(&mut ctx.runtime);
-        self.selection_outline.init(&mut ctx.runtime);
-        self.viewport_overlay.init(&mut ctx.runtime);
-        self.imgui.init(&mut ctx.runtime);
+        // 先初始化激活渲染模式（允许 DLSS 修改 render_extent），再初始化公用呈现设施。
+        self.mode_slot.active_mut().init(&mut ctx.runtime);
+        self.presentation.init(&mut ctx.runtime, ctx.scale_factor, ctx.window_size);
     }
 
     fn on_input(&mut self, events: &[InputEvent]) {
-        self.input.begin_frame();
-        for event in events {
-            if let InputEvent::Focused(focused) = event {
-                self.focused = *focused;
-                if !focused {
-                    self.cancel_interaction();
-                }
-            }
-            if matches!(event, InputEvent::Resized { .. }) {
-                self.cancel_interaction();
-            }
-            let captured = self.imgui.on_input(event);
-            if !captured || self.active_gizmo_target.is_some() {
-                self.input.process_event(event);
-            }
-        }
+        let imgui = &mut self.presentation.imgui;
+        self.interaction.process_input(events, |event| imgui.on_input(event));
     }
 
-    fn update(&mut self, ctx: &mut RenderRuntimeUpdateCtx) {
-        self.click_ray_cast_probe.update_time(ctx.frame_timing.delta_time_s());
-        self.clear_stale_selection(ctx.world);
-        if let Some(change) = self.client.tick(ctx.world, ctx.assets, ctx.imports, self.selection) {
-            self.commit_selection(Some(change));
-        }
-        self.clear_stale_selection(ctx.world);
-        let delta = std::time::Duration::from_secs_f32(ctx.frame_timing.delta_time_s());
-        let viewport_size = glam::vec2(ctx.swapchain_extent.width as f32, ctx.swapchain_extent.height as f32);
-        if viewport_size.min_element() <= 0.0 {
-            self.cancel_interaction();
-            self.light_overlay.clear();
-            return;
-        }
-        self.camera_controller.camera_mut().set_aspect_ratio(viewport_size.x / viewport_size.y);
-        let navigating = self.input.state().is_navigating();
-        if self.active_gizmo_target.is_none() && self.focused {
-            self.camera_controller.update_with_wheel_zoom(self.input.state(), viewport_size, delta);
-        }
-        let target = self.active_gizmo_target.or_else(|| self.selection.map(GizmoTarget::from_selection));
-        let transform = target.and_then(|target| target.transform(ctx.world));
-        let pointer_available = self.focused && !navigating && !self.imgui.captures_mouse();
-        let gizmo_update = if self.active_gizmo_target.is_some() || pointer_available {
-            self.transform_gizmo.update(transform, self.camera_controller.camera(), self.input.state(), viewport_size)
-        } else {
-            Default::default()
-        };
-        if gizmo_update.drag_started {
-            self.active_gizmo_target = target;
-        }
-        if let (Some(target), Some(transform)) = (self.active_gizmo_target, gizmo_update.transform) {
-            if let Err(error) = target.apply(ctx.world, transform) {
-                log::warn!("transform gizmo update failed: {error}");
-                self.cancel_interaction();
-            }
-        }
-        if gizmo_update.drag_finished {
-            self.active_gizmo_target = None;
+    fn update(&mut self, ctx: &mut RenderRuntimeUpdateCtx<'_>) {
+        // 零阻塞回收已完成 GPU 帧的异步拾取结果（同时驱动相机锚点与对象选中）。
+        let completed = self.mode_slot.active_mut().collect_completed_picks(
+            ctx.resource_ctx,
+            ctx.completed_frame_id,
+            ctx.world,
+            &ctx.base_scene,
+        );
+        for change in self.interaction.apply_completed_picks(completed) {
+            self.client.on_selection_changed(change);
         }
 
-        let camera = self.camera_controller.camera();
-        self.light_overlay.project(ctx.world, camera, viewport_size);
-        let mouse = self.input.state().mouse_position();
-        let screen_pos = glam::vec2(mouse[0] as f32, mouse[1] as f32);
-        if pointer_available && !gizmo_update.consumed && self.input.state().is_left_button_just_pressed() {
-            let press_position = self.input.state().left_button_press_position;
-            let press_screen = glam::vec2(press_position[0] as f32, press_position[1] as f32);
-            if let Some(target) = self.light_overlay.hit_test(press_screen) {
-                self.commit_selection(Some(SelectionChange::Light(target)));
-            } else {
-                let ray = self.camera_controller.make_screen_raycast(press_position, viewport_size);
-                if ray.is_none() {
-                    self.commit_selection(None);
-                }
-                self.click_ray_cast_probe.request_cast(press_screen, ray);
+        if self.interaction.clear_stale_selection(ctx.world) {
+            self.client.on_selection_changed(None);
+        }
+        if let Some(change) =
+            self.client
+                .tick(ctx.world, ctx.assets, ctx.imports, self.interaction.selection())
+        {
+            if self.interaction.apply_selection(Some(change)) {
+                self.client.on_selection_changed(Some(change));
             }
         }
-        let camera = self.camera_controller.camera();
-        let target = self.active_gizmo_target.or_else(|| self.selection.map(GizmoTarget::from_selection));
-        self.transform_gizmo.refresh_frame(
-            target.and_then(|target| target.transform(ctx.world)),
-            camera,
-            viewport_size,
-        );
-        let gizmo_hover = self.transform_gizmo.update_hover(pointer_available.then_some(screen_pos));
-        self.light_overlay.refresh_snapshot(
-            ctx.world,
-            camera,
-            self.selection.and_then(SceneSelection::light),
-            (pointer_available && !gizmo_hover).then_some(screen_pos),
-        );
-        self.frame_view = camera.render_view();
+        if self.interaction.clear_stale_selection(ctx.world) {
+            self.client.on_selection_changed(None);
+        }
+
+        let delta = Duration::from_secs_f32(ctx.frame_timing.delta_time_s());
+        let captures_mouse = self.presentation.imgui.captures_mouse();
+        for change in self.interaction.update(ctx.world, ctx.swapchain_extent, delta, captures_mouse) {
+            self.client.on_selection_changed(change);
+        }
 
         let sky = *ctx.world.sky_state();
-        let mut sky_brightness = sky.brightness;
         let mut sky_enabled = sky.enabled;
-        self.imgui.build_frame(delta, |ui| {
-            let offline_sample_count = self.offline.sample_count();
-            let frame = TruvisOverlayFrame {
+        let mut sky_brightness = sky.brightness;
+        let ui_scale = self.presentation.ui_scale;
+        let stats = FrameStatsOverlayData {
+            camera: self.interaction.camera_controller.camera(),
+            swapchain_extent: ctx.swapchain_extent,
+            accum_frames_num: self.interaction.view_accum.accum_frames_num(),
+        };
+        let mode_slot = &mut self.mode_slot;
+        let post_process = self.presentation.post_process.settings_mut();
+        let debug_selection = &mut self.presentation.debug_image_selection;
+        let pick_tracker = &self.interaction.pick_tracker;
+        let overlay_ui = &mut self.overlay_ui;
+        self.presentation.imgui.build_frame(delta, |ui| {
+            overlay_ui.build(
                 ui,
-                ui_scale: self.ui_scale,
-                stats: FrameStatsOverlayData {
-                    camera: self.camera_controller.camera(),
-                    swapchain_extent: ctx.swapchain_extent,
-                    accum_frames_num: self.view_accum.accum_frames_num(),
-                },
-                render_controls: RenderControlsData {
-                    render_mode: &mut self.render_mode,
-                    dlss_options: self.dlss.options_mut(),
-                    common_settings: &mut self.path_tracing_common_settings,
-                    realtime_settings: self.realtime.settings_mut(),
-                    offline_settings: self.offline.settings_mut(),
-                    offline_sample_count,
-                    sky_brightness: &mut sky_brightness,
-                    sky_enabled: &mut sky_enabled,
-                },
-                raycast: RaycastOverlayData {
-                    probe: &self.click_ray_cast_probe,
-                    assets: ctx.assets,
-                },
-                debug_images: DebugImageSelectionData {
-                    selection: &mut self.debug_image_selection,
-                    realtime_options: RealtimeRenderSubsystem::debug_image_options(),
-                    offline_options: OfflineRenderSubsystem::debug_image_options(),
-                },
-            };
-            self.overlay_ui.build(frame);
+                ui_scale,
+                &stats,
+                mode_slot,
+                post_process,
+                &mut sky_enabled,
+                &mut sky_brightness,
+                pick_tracker,
+                ctx.assets,
+                debug_selection,
+            );
         });
 
         if sky_brightness != sky.brightness || sky_enabled != sky.enabled {
@@ -486,236 +164,49 @@ impl Renderer for TruvisRenderer {
             }
         }
 
-        // 配置归一化属于固定 update 路径，主窗口折叠或 tab 隐藏也必须执行。
-        self.offline.settings_mut().normalize();
-        self.path_tracing_common_settings.post_process.normalize();
-        let debug_image_options = match self.render_mode {
-            RenderMode::Realtime => RealtimeRenderSubsystem::debug_image_options(),
-            RenderMode::Offline => OfflineRenderSubsystem::debug_image_options(),
-        };
-        self.debug_image_selection.normalize_options(debug_image_options);
-        if self.dlss.update(ctx, self.render_mode == RenderMode::Realtime).expect("DLSS update configuration failed") {
-            self.view_accum.reset();
+        self.presentation.post_process.normalize_settings();
+        if self.mode_slot.active_mut().update(ctx) {
+            self.interaction.view_accum.reset();
         }
-        self.view_accum.update(self.frame_view.accum_signature());
     }
 
-    fn after_prepare(&mut self, ctx: &mut RenderRuntimeRayCastCtx<'_>) {
-        if ctx.history_invalidated() {
-            self.view_accum.reset();
-            self.dlss.reset();
-        }
-        if let Some(request) = self.camera_controller.take_pending_pivot_raycast() {
-            let result = Self::cast_single_ray(ctx, request.ray);
-            self.camera_controller.finish_pivot_raycast(request, result);
-        }
+    fn render_frame_input(&mut self, frame_state: &FrameRenderState) -> RenderFrameInput {
+        self.mode_slot.active_mut().frame_input(self.interaction.frame_view(), frame_state)
+    }
 
-        if let Some(request) = self.camera_controller.take_pending_drag_pan_raycast() {
-            let result = Self::cast_single_ray(ctx, request.ray);
-            self.camera_controller.finish_drag_pan_raycast(request, result);
+    fn prepare_render_world(&mut self, ctx: &mut RenderRuntimePrepareCtx<'_>) {
+        if ctx.history_invalidated {
+            self.interaction.view_accum.reset();
         }
+        let queries = self.interaction.drain_pending_queries();
+        self.mode_slot.active_mut().queue_pick_queries(ctx.frame_timing.frame_id(), &queries);
+        self.mode_slot.active_mut().prepare_world(ctx);
 
-        if let Some(request) = self.camera_controller.take_pending_wheel_zoom_raycast() {
-            let result = Self::cast_single_ray(ctx, request.ray);
-            self.camera_controller.finish_wheel_zoom_raycast(request, result);
-        }
+        self.presentation
+            .selection_outline
+            .prepare_draws(ctx.world, ctx.assets, self.interaction.outline_target());
+    }
 
-        if let Some((ray, screen_pos)) = self.click_ray_cast_probe.take_pending_cast() {
-            let result = Self::cast_single_ray(ctx, ray);
-            let notification = match &result {
-                Ok(RayCastResult::Hit(hit)) => {
-                    Self::selection_from_raycast_result(&result).map(|selection| SelectionChange::Submesh {
-                        selection,
-                        material: hit.material,
-                    })
-                }
-                _ => None,
-            };
-            // 新网格没有本帧 World 展示快照；提交会清掉旧 gizmo，下一次 update 再生成。
-            self.commit_selection(notification);
-            self.click_ray_cast_probe.finish_cast(screen_pos, result);
-        }
+    fn render(&mut self, ctx: &RenderRuntimeRenderCtx<'_>) -> bool {
+        self.presentation
+            .render_frame(self.mode_slot.active_mut(), &self.interaction, ctx)
     }
 
     fn on_resize(&mut self, ctx: &mut RendererResizeCtx<'_>) {
-        self.dlss.resize(&mut ctx.runtime).expect("DLSS resize configuration failed");
-        self.view_accum.reset();
-        self.realtime.on_resize(&mut ctx.runtime);
-        self.offline.on_resize(&mut ctx.runtime);
-        self.selection_outline.on_resize(&mut ctx.runtime);
-        let extent = ctx.runtime.present.swapchain_image_info().image_extent;
-        if extent != self.output_extent {
-            self.output_extent = extent;
-            self.cancel_interaction();
-            self.light_overlay.clear();
-        }
-        self.viewport_overlay.on_resize(&mut ctx.runtime);
-        self.imgui.on_resize(&mut ctx.runtime);
+        self.interaction.view_accum.reset();
+        self.mode_slot.active_mut().on_resize(&mut ctx.runtime);
+        self.presentation.on_resize(&mut ctx.runtime);
+        self.interaction
+            .set_output_extent(ctx.runtime.present.swapchain_image_info().image_extent);
     }
 
     fn on_scale_factor_changed(&mut self, scale_factor: f64, ctx: &mut RenderRuntimeResizeCtx<'_>) {
-        self.imgui.rebuild_fonts(scale_factor, ctx);
-        self.ui_scale = scale_factor as f32;
+        self.presentation.on_scale_factor_changed(scale_factor, ctx);
     }
 
     fn shutdown(&mut self, ctx: &mut RendererShutdownCtx<'_>) {
         self.client.shutdown();
-
-        // 先释放可能引用渲染图像的 SDK feature，再逆序关闭 GPU 子系统；Runtime 仍存活。
-        self.dlss.shutdown(&mut ctx.runtime).expect("DLSS shutdown resource release failed");
-        self.imgui.shutdown(&mut ctx.runtime);
-        self.viewport_overlay.shutdown(&mut ctx.runtime);
-        self.selection_outline.shutdown(&mut ctx.runtime);
-        self.sdr_post_process.shutdown(&mut ctx.runtime);
-        self.offline.shutdown(&mut ctx.runtime);
-        self.realtime.shutdown(&mut ctx.runtime);
-    }
-
-    fn render(&mut self, ctx: &RenderRuntimeRenderCtx) -> bool {
-        let subsystem_ctx = SubsystemRenderCtx::from_runtime(ctx);
-        let frame_label = ctx.record_ctx.frame_timing.frame_label();
-        let frame_id = ctx.record_ctx.frame_timing.frame_id();
-
-        // 离线累计失效由 Renderer 在每帧 render 前统一判断：相机、场景和离线设置都已经进入
-        // 本帧确定状态，离线渲染子系统只保存历史签名并在变化时清空自己的 accum_image。
-        self.offline.update_accum_signature(
-            self.frame_view.accum_signature(),
-            ctx.render_scene.accum_signature(frame_label),
-            &self.path_tracing_common_settings,
-        );
-
-        self.imgui.prepare_render_data(&subsystem_ctx);
-        self.viewport_overlay.prepare_render(
-            ctx,
-            &self.frame_view,
-            &self.light_overlay,
-            &self.transform_gizmo,
-            self.selection.and_then(SceneSelection::light),
-        );
-        let selected_debug_image_id = self.debug_image_selection.selected_id();
-        let dlss_frame = self.dlss.frame(ctx.record_ctx.frame_timing);
-
-        // compute graph 的资源借用在录制后结束；提交信息只保存 Vulkan handle，资源继续由 subsystem 持有。
-        let (compute_submit, scene_submitted, frame_commit, sdr_commit) = {
-            let mut graph = RenderGraphBuilder::new();
-            let (display, frame_commit) = match self.render_mode {
-                RenderMode::Realtime => {
-                    let (display, commit) = self.realtime.contribute_compute_passes(
-                        &mut graph,
-                        &subsystem_ctx,
-                        &self.path_tracing_common_settings,
-                        &dlss_frame,
-                    );
-                    (display, MainViewCommit::Realtime(commit))
-                }
-                RenderMode::Offline => {
-                    let (display, commit) = self.offline.contribute_compute_passes(
-                        &mut graph,
-                        &subsystem_ctx,
-                        &self.path_tracing_common_settings,
-                    );
-                    (display, MainViewCommit::Offline(commit))
-                }
-            };
-            // 两种主视图子系统仅在加入场景 RT pass 时返回 display；无 TLAS 清屏返回 None。
-            let uses_scene = display.is_some();
-            let sdr_commit = self.sdr_post_process.contribute(
-                &mut graph,
-                &subsystem_ctx,
-                display,
-                self.render_mode,
-                self.path_tracing_common_settings.post_process,
-            );
-            let compiled_graph = graph.compile();
-            if log::log_enabled!(log::Level::Debug) {
-                static PRINT_RT_COMPUTE_DEBUG_INFO: std::sync::Once = std::sync::Once::new();
-                static PRINT_OFFLINE_COMPUTE_DEBUG_INFO: std::sync::Once = std::sync::Once::new();
-                let once = match self.render_mode {
-                    RenderMode::Realtime => &PRINT_RT_COMPUTE_DEBUG_INFO,
-                    RenderMode::Offline => &PRINT_OFFLINE_COMPUTE_DEBUG_INFO,
-                };
-                once.call_once(|| compiled_graph.print_execution_plan());
-            }
-            let (cmd, label) = match self.render_mode {
-                RenderMode::Realtime => (self.realtime.compute_cmd(frame_label), "rt-compute-graph"),
-                RenderMode::Offline => (self.offline.compute_cmd(frame_label), "offline-compute-graph"),
-            };
-            cmd.begin(ash::vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT, label);
-            self.dlss.begin_recording(&dlss_frame);
-            compiled_graph.execute(cmd, ctx.record_ctx.gfx_resource_registry);
-            cmd.end();
-            (compiled_graph.build_submit_info(std::slice::from_ref(cmd)), uses_scene, frame_commit, sdr_commit)
-        };
-
-        // 两种模式共用 present 编排，只选择各自的目标和命令缓冲，不重复 overlay 顺序。
-        let present_submit = {
-            let mut graph = RenderGraphBuilder::new();
-            graph.signal_semaphore(RgSemaphoreInfo::timeline(
-                ctx.timeline.handle(),
-                ash::vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
-                frame_id,
-            ));
-            let present_image = match self.render_mode {
-                RenderMode::Realtime => {
-                    self.realtime
-                        .contribute_present_passes(
-                            &mut graph,
-                            &subsystem_ctx,
-                            &self.path_tracing_common_settings,
-                            selected_debug_image_id,
-                            &dlss_frame,
-                        )
-                        .present_image
-                }
-                RenderMode::Offline => {
-                    self.offline
-                        .contribute_present_passes(
-                            &mut graph,
-                            &subsystem_ctx,
-                            &self.path_tracing_common_settings,
-                            selected_debug_image_id,
-                        )
-                        .present_image
-                }
-            };
-            self.contribute_overlays(&mut graph, ctx, present_image, &subsystem_ctx);
-            let compiled_graph = graph.compile();
-            if log::log_enabled!(log::Level::Debug) {
-                static PRINT_RT_PRESENT_DEBUG_INFO: std::sync::Once = std::sync::Once::new();
-                static PRINT_OFFLINE_PRESENT_DEBUG_INFO: std::sync::Once = std::sync::Once::new();
-                let once = match self.render_mode {
-                    RenderMode::Realtime => &PRINT_RT_PRESENT_DEBUG_INFO,
-                    RenderMode::Offline => &PRINT_OFFLINE_PRESENT_DEBUG_INFO,
-                };
-                once.call_once(|| compiled_graph.print_execution_plan());
-            }
-            let (cmd, label) = match self.render_mode {
-                RenderMode::Realtime => (self.realtime.present_cmd(frame_label), "rt-present-graph"),
-                RenderMode::Offline => (self.offline.present_cmd(frame_label), "offline-present-graph"),
-            };
-            cmd.begin(ash::vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT, label);
-            compiled_graph.execute(cmd, ctx.record_ctx.gfx_resource_registry);
-            cmd.end();
-            compiled_graph.build_submit_info(std::slice::from_ref(cmd))
-        };
-
-        // 两种模式都保持 compute -> present 的提交顺序。timeline signal 放在 present graph，
-        // 因此上层 runtime 只需要等待同一个 frame_id 即可观察最终 swapchain 写入完成。
-        ctx.queue_ctx.gfx_queue().submit(vec![compute_submit, present_submit], None);
-        self.sdr_post_process.finish_rendered_frame(sdr_commit);
-        // 候选只随本次提交确认；录制/提交失败会丢弃它，不把未提交工作记作历史。
-        match frame_commit {
-            MainViewCommit::Realtime(commit) => self.realtime.finish_rendered_frame(commit),
-            MainViewCommit::Offline(commit) => self.offline.finish_rendered_frame(commit),
-        }
-        self.dlss.finish_rendered_frame(scene_submitted, dlss_frame);
-        scene_submitted
-    }
-
-    fn render_frame_input(
-        &mut self,
-        frame_state: &truvis_render_runtime::state::frame_state::FrameRenderState,
-    ) -> RenderFrameInput {
-        self.dlss.frame_input(self.frame_view, frame_state).expect("DLSS frame input configuration failed")
+        self.presentation.shutdown(&mut ctx.runtime);
+        self.mode_slot.active_mut().shutdown(&mut ctx.runtime);
     }
 }

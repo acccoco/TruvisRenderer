@@ -1,0 +1,25 @@
+[package]
+name = "renderer-mode-raster"
+version = "0.1.0"
+edition = "2024"
+description = "Deferred PBR rasterization render mode with shadow map and ID-buffer picking"
+
+[dependencies]
+renderer-common = { workspace = true }
+renderer-kit = { workspace = true }
+truvis-asset = { workspace = true }
+truvis-world = { workspace = true }
+truvis-gfx = { workspace = true }
+truvis-render-foundation = { workspace = true }
+truvis-render-graph = { workspace = true }
+truvis-render-runtime = { workspace = true }
+truvis-shader-binding = { workspace = true }
+truvis-renderer-shader-binding = { workspace = true }
+truvis-shader-manifest = { workspace = true }
+truvis-descriptor-layout-macro = { workspace = true }
+truvis-descriptor-layout-trait = { workspace = true }
+
+ash = { workspace = true }
+glam = { workspace = true }
+imgui = { workspace = true }
+slotmap = { workspace = true }

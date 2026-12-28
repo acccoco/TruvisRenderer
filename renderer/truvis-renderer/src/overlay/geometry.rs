@@ -1,4 +1,4 @@
-use renderer_passes::effects::viewport_overlay::ViewportOverlayVertex;
+use renderer_common::effects::viewport_overlay::ViewportOverlayVertex;
 use truvis_render_foundation::render_view::RenderView;
 
 /// 本帧屏幕几何构造器。所有输出共用物理像素、矩形裁剪和 clip-space ABI。

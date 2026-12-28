@@ -7,8 +7,10 @@
 ```text
 just cornell
 just cornell --scene cornell
+just cornell --mode raster --scene manual
+just cornell --mode offline --scene cornell
 just cornell imgui --scene sponza
-cargo run --bin rt-cornell -- --scene manual
+cargo run --bin rt-cornell -- --scene manual --mode rt
 ```
 
 `CornellApp::run` 在窗口创建前解析参数，随后将 factory 交给 `StandaloneWinitHost`。factory 在 RenderThread 内构造 `CornellAppClient` 和 Renderer。Client 只持有共享 `SceneInitializer`，无需处理 selection 通知或关闭 receiver；Renderer 仍完整维护选中状态与 GPU 生命周期。

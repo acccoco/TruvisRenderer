@@ -51,12 +51,12 @@ Realtime HDR / Offline 累计结果
 
 实际 pass 可能按 RenderMode 变化。顺序的设计依据是读写依赖和最终输出契约，不是 subsystem 注册顺序。
 
-`SdrPostProcess` 在当前 compute graph 中统一接收 native/DLSS HDR 或 Offline 累积均值，随后写入
-对应 subsystem 的 SDR target。小型曝光资源和内置 LUT 由它唯一拥有，target 所有权仍属于原 subsystem。
+`SharedPostProcessSubsystem` 在当前 `main_graph` 中统一接收任意激活渲染模式返回的 `Option<ModeHdrOutput>`，随后写入
+唯一的公用 per-FIF SDR target（`shared-sdr-target`）；返回 `None` 时执行确定黑屏清理而不推进曝光。
 测光 pass 的 clear→原子 histogram→reduce 以及曝光 history→SDR 读依赖均用 image access 声明；
 曝光历史以 compute read/write 状态导入和导出，涵盖上一帧归约写和显示读取。不能仅凭 FIF slot
 等待或同队列提交顺序省略内存依赖。新增功能没有扩展 RenderGraph buffer 跟踪，也没有额外 queue submit。
-compute graph 在录制完毕并生成提交信息后结束作用域，释放资源借用，再构建 present graph；GPU 资源仍由各自 owner 持有。
+`main_graph` 在录制完毕并生成提交信息后结束作用域，释放资源借用，再构建 `present_graph`（timeline signal + `ResolvePass` + `SelectionOutlineSubsystem` + `ViewportOverlay` + `ImGui`）；GPU 资源仍由各自 owner 持有。
 
 Color Grading 通过 112 字节 SDR push constant 接收白平衡三行矩阵、对比度、饱和度和分区增益；
 矩阵行按 16 字节边界排列，不新增 descriptor、pass、资源或同步。测光始终读取原始 HDR。
@@ -105,7 +105,7 @@ GameWorld final state
 -> present
 ```
 
-prepare 生成 GPU scene 快照；render 阶段不再修改 CPU scene。需要即时 GPU 结果的查询必须在 `after_prepare` 显式完成后再进入 render graph。
+prepare 生成 GPU scene 与模式 `RenderWorld` 快照；render 阶段不再修改 CPU scene。拾取查询通过 per-FIF `PickReadbackRing` 随本帧图异步执行并在后续帧 `update` 回收。
 
 ## 失败与当前边界
 
@@ -131,9 +131,9 @@ transient image/buffer aliasing 不是当前架构的默认资源类别。新增
 ## 实现入口
 
 - [`truvis-render-graph`](../../engine/runtime/e40-render/truvis-render-graph/README.md)
-- [`renderer-subsystems`](../../renderer/renderer-subsystems/README.md)
+- [`renderer-common`](../../renderer/renderer-common/README.md)
 - [`context.rs`](../../engine/runtime/e40-render/truvis-render-runtime/src/context.rs)
-- [`selection_outline.rs`](../../renderer/renderer-passes/src/effects/selection_outline.rs)
+- [`selection_outline.rs`](../../renderer/renderer-common/src/effects/selection_outline.rs)
 
 ## 资源访问原则
 

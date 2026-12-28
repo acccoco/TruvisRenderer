@@ -35,7 +35,7 @@ update 派生目标尺寸：尺寸变化只提交请求，由随后 Runtime 的 
 SR/RR options 提交失败通过 `StreamlineError` 向上传播，在 Renderer hook 边界以带阶段信息的
 `expect` 终止当前渲染执行路径，不继续 evaluate，也不增加自动回退或重试。optimal-settings 查询
 仍沿用查询失败时保留 native extent 的策略。逐帧 snapshot 保留 prepare 使用的 jitter 和 view，避免
-after_prepare 的 history reset 改写本帧已上传输入。
+后续帧 reset 改写本帧已上传输入。
 
 binding wrapper 使用同一 frame token 提交 constants、resource tags 和 `slEvaluateFeature`。
 当前 Streamline 2.14.1 的 SR/RR `slAllocateResources` 内部构造 `EventData{viewport, 0}`，无法读取
@@ -92,9 +92,9 @@ Runtime 在尺寸、实例集合、材质外观和 lighting 语义变化时发�
 
 Runtime 的提示是帧内通知，不是可跨跳帧消费的持久 reset：begin_frame 会清除它。
 外层 swapchain resize 早于 begin_frame，当前 Renderer 必须在 on_resize 直接处理
-自身历史与资源；update 后的内部尺寸变化则也会通过同帧 after_prepare 通知。
+自身历史与资源；update 后的内部尺寸变化也会通过同帧 resize 路径通知。
 
-DLSS 的唯一 pending reset 属于 `DlssSrState`。after_prepare 只合并 reset 原因，不改本帧已上传
+DLSS 的唯一 pending reset 属于 `DlssSrState`。历史失效通知只合并 reset 原因，不改本帧已上传
 输入；snapshot 是录制参数，不另存跨帧 reset。SR/RR pass 通过当前 render 作用域的 `Cell`
 报告 `NotRun / Succeeded`，不扩展 RenderGraph 通用接口。已调度的 SR/RR adapter
 在 SDK evaluate 错误处记录 SDK 错误并 panic，中止整个 graph，不执行后续曝光/SDR，也不提交。
@@ -193,7 +193,7 @@ SDR 建图只生成初始化、模式与首次测光标记的提交候选；Rend
 
 白平衡与分区参考 Unity Graphics `03ca85dffdde4b7bc1d6870074e6f5ff9f0352a3`，
 采用相同版本的 ColorUtils/Color.hlsl 参数与矩阵；对比度采用项目自定义亮度公式，
-不复现 Unity 的 LogC/ACEScc 调色空间。来源入口见 renderer-subsystems README。
+不复现 Unity 的 LogC/ACEScc 调色空间。来源入口见 `renderer-common` 资源说明。
 
 Tone Mapping 提供固定的 ACES fitted、AgX、Khronos PBR Neutral 与 None，不开放通用强度或曲线形状。
 None 仍执行曝光、调色和 SDR 范围输出。数据可视化通道整体绕过该显示流程；radiance 通道共享调色，

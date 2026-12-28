@@ -29,7 +29,7 @@ mod gpu_mesh_store;
 mod gpu_texture_store;
 mod imports;
 mod material_table;
-pub(crate) mod mesh_geometry;
+pub mod mesh_geometry;
 
 pub(crate) use gpu_texture_store::GpuTextureStore;
 pub use imports::AssetImports;
@@ -113,10 +113,11 @@ impl AssetSystem {
         self.materials.begin_frame(frame_id);
     }
 
-    /// Mesh 使用 graphics timeline，纹理 copy 由 Runtime 的共享 transfer queue 推进。
+    /// Mesh 使用 graphics timeline（BLAS 按需构建），纹理 copy 由 Runtime 的共享 transfer queue 推进。
     pub(crate) fn submit_uploads(
         &mut self,
         world: &GameWorld,
+        build_blas: bool,
         resource_ctx: GfxResourceCtx<'_>,
         device_ctx: GfxDeviceCtx<'_>,
         queue_ctx: GfxQueueCtx<'_>,
@@ -132,7 +133,7 @@ impl AssetSystem {
         };
         for (_, binding) in world.mesh_instances() {
             let mesh = &self.meshes[binding.mesh].data;
-            self.gpu_meshes.submit_mesh(binding.mesh, mesh, resource_ctx, device_ctx, queue_ctx);
+            self.gpu_meshes.submit_mesh(binding.mesh, mesh, build_blas, resource_ctx, device_ctx, queue_ctx);
             for &id in &binding.materials {
                 let data = self.materials.data(id).expect("stale material binding");
                 for slot in data.textures.iter().flatten() {
@@ -144,6 +145,11 @@ impl AssetSystem {
             texture(handle);
         }
         self.gpu_meshes.poll(&self.meshes, resource_ctx, device_ctx);
+    }
+
+    /// 在 GPU idle 安全点释放全部 BLAS，保留常驻顶点/索引 buffer。
+    pub(crate) fn release_all_blas(&mut self, resource_ctx: GfxResourceCtx<'_>, device_ctx: GfxDeviceCtx<'_>) {
+        self.gpu_meshes.release_all_blas(&self.meshes, resource_ctx, device_ctx);
     }
 
     pub(crate) fn publish_textures(
@@ -187,8 +193,13 @@ impl AssetSystem {
         self.gpu_meshes.resolve_mesh(handle)
     }
 
-    pub(crate) fn mesh_is_ready(&self, handle: MeshAssetHandle) -> bool {
-        self.gpu_meshes.is_ready(handle)
+    /// 返回已驻留的 Mesh GPU 几何（供光栅化模式与公用高亮描边直接复用，无需等待 BLAS）。
+    pub fn mesh_geometries(&self, handle: MeshAssetHandle) -> Option<&[mesh_geometry::GpuGeometry]> {
+        self.gpu_meshes.geometries(handle)
+    }
+
+    pub(crate) fn mesh_is_ready(&self, handle: MeshAssetHandle, require_blas: bool) -> bool {
+        self.gpu_meshes.is_ready(handle, require_blas)
     }
 
     pub(crate) fn texture_binding(&self, handle: TextureAssetHandle) -> Option<BindlessSrvHandle> {

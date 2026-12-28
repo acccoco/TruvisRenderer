@@ -14,8 +14,8 @@ app ──> renderer ──> engine
 
 ## 三层职责
 
-- `engine/`：通用 Runtime、`RenderLoop`、`RenderThread`、RenderGraph、GameWorld、Vulkan RHI、窗口宿主及 shader 基础设施。Engine 不知道具体 Renderer 或 Tauri。
-- `renderer/`：具体 Renderer、Subsystem、Pass、Shader、产品 overlay 和 `RendererClient` 接口。`TruvisRenderer`、Triangle 和 ShaderToy Renderer 都属于此层；Truvis 与 Cornell App 共用完整的 `TruvisRenderer`。
+- `engine/`：通用 Runtime、`RenderLoop`、`RenderThread`、RenderGraph、`GameWorld`、`BaseSceneServices`（按能力声明启停 `GpuScene` / `TLAS` / `GpuSkyStore`）、Vulkan RHI、窗口宿主及 shader 基础设施。Engine 不知道具体渲染模式、Renderer 或 Tauri。
+- `renderer/`：多渲染模式实现（`renderer/modes/*`）、公用契约与后处理/拾取/描边基础设施（`renderer-common`）、宿主 `TruvisRenderer`、sample Renderer、shader 和 `RendererClient` 接口。Truvis 与 Cornell App 共用完整的 `TruvisRenderer`。
 - `app/`：Tauri Editor 与 standalone sample 的启动壳、Editor 与 Automation 的协议和通信端点，以及可注入 Renderer、运行在 RenderThread 上的产品业务 Client。Tauri `invoke/emit/AppHandle`、dialog、WebView、capabilities 和 timeout 只存在 App 主线程。
 
 ## 设计文档
@@ -60,9 +60,9 @@ app ──> renderer ──> engine
 
 ## 全局约束
 
-- `RenderRuntime` 拥有 `Gfx`、一组 `World`（`GameWorld` 与 `RenderWorld`）、共享 `AssetSystem`、`AssetImports` 和 GPU resource/binding/timing owner、present、command 和同步资源。
-- Renderer 与 Subsystem 只通过当前 phase 的窄 Ctx 使用 Runtime 能力；App RenderThread Client 通过 `RendererClient` 在 init/update 借用场景、资产和导入入口。
-- 具体 Renderer 拥有 camera/input、overlay、selection 和渲染子系统，并显式决定 RenderGraph pass 顺序。
+- `RenderRuntime` 聚合 `Gfx`、`GameWorld`、`BaseSceneServices`（按激活模式声明的 `BaseCapabilities` 启停 GPU Scene、TLAS、实例运动历史与天空重要性分布）、共享 `AssetSystem`、`AssetImports`、资源/绑定/计时 owner、present、command 和同步资源。
+- Renderer 与渲染模式只通过当前 phase 的窄 Ctx 使用 Runtime 能力；App RenderThread Client 通过 `RendererClient` 在 init/update 借用场景、资产和导入入口。
+- `TruvisRenderer` 同一时刻只激活一个 `RenderMode`（默认实时光追，可通过 `--mode` / `TRUVIS_RENDER_MODE` / UI 热切换）；各模式自管 `ModeRenderWorld`、内部 buffer 与拾取方式，公用 `SharedPostProcessSubsystem`、`SelectionOutlineSubsystem` 与呈现编排。
 - `SubsystemLifecycle` 只约束 init/resize/shutdown，controller 不实现该 trait。
 - `AssetImports` 把后台导入结果登记到共享 `AssetSystem`。`GameWorld` 只在放入时借用 Prefab，独立持有可编辑节点和绑定。`RenderWorld` 从节点派生 GPU scene。
 - Vulkan 对象只在 RenderThread 创建、使用和销毁。

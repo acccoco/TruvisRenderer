@@ -7,6 +7,8 @@ description = "App lifecycle contracts, camera/input and renderer-independent CP
 [dependencies]
 truvis-render-loop = { workspace = true }
 truvis-gfx = { workspace = true }
+truvis-asset = { workspace = true }
+truvis-world = { workspace = true }
 truvis-render-foundation = { workspace = true }
 truvis-render-runtime = { workspace = true }
 

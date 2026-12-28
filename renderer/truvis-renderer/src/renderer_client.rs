@@ -29,7 +29,7 @@ pub trait RendererClient: Send {
         selection: Option<SceneSelection>,
     ) -> Option<SelectionChange>;
 
-    /// update 中的灯光拾取/清空，或 after_prepare 的网格拾取触发产品通知。
+    /// update 中的灯光拾取/清空，或异步拾取回收后的网格选中变更触发产品通知。
     ///
     /// Editor selection DTO 还需要 material handle，因此这里同时传递命中的 material；
     /// 不让 Client 维护一份 instance/submesh 到 material 的缓存。

@@ -1,8 +1,8 @@
 use truvis_render_loop::input_event::KeyCode;
-use truvis_render_runtime::ray_cast::{RayCastRay, RayCastResult};
 
 use crate::camera::Camera;
 use crate::input_state::InputState;
+use crate::picking::{PickRay, PickResult};
 
 pub struct CameraController {
     camera: Camera,
@@ -15,26 +15,29 @@ pub struct CameraController {
     active_wheel_zoom: Option<WheelZoomState>,
 }
 
-/// 中键按下后交给 Renderer 在 after_prepare 阶段执行的 pivot 查询。
+/// 中键按下后交给激活渲染模式执行的 pivot 表面点查询。
 #[derive(Clone, Copy, Debug)]
 pub struct PivotRayCastRequest {
-    pub ray: RayCastRay,
+    pub ray: PickRay,
+    pub uv_norm: [f32; 2],
     anchor_screen_pos: glam::Vec2,
+    viewport_size: glam::Vec2,
+    /// 等待异步回读期间累加的鼠标位移，保证 1 帧异步延迟下旋转手感不丢帧。
+    pending_mouse_delta: [f64; 2],
 }
 
-/// Shift + 中键按下后交给 Renderer 在 after_prepare 阶段执行的拖拽锚点查询。
+/// Shift + 中键按下后交给激活渲染模式执行的拖拽锚点查询。
 #[derive(Clone, Copy, Debug)]
 pub struct DragPanRayCastRequest {
-    pub ray: RayCastRay,
+    pub ray: PickRay,
+    pub uv_norm: [f32; 2],
 }
 
-/// 滚轮连续缩放开始时交给 Renderer 在 after_prepare 阶段执行的锚点查询。
-///
-/// 请求保存首个滚轮事件所在的屏幕锚点和 fallback 锚点。Renderer 只负责执行 `ray`，
-/// 命中、未命中和累计滚轮量的解释都留在控制器内部，避免把相机交互策略泄漏到具体 Renderer。
+/// 滚轮连续缩放开始时交给激活渲染模式执行的锚点查询。
 #[derive(Clone, Copy, Debug)]
 pub struct WheelZoomRayCastRequest {
-    pub ray: RayCastRay,
+    pub ray: PickRay,
+    pub uv_norm: [f32; 2],
     anchor_screen_pos: glam::Vec2,
     viewport_size: glam::Vec2,
     fallback_anchor_ws: glam::Vec3,
@@ -115,9 +118,9 @@ impl CameraController {
         self.pending_wheel_zoom_raycast.take()
     }
 
-    pub fn finish_pivot_raycast(&mut self, request: PivotRayCastRequest, result: Result<RayCastResult, String>) {
+    pub fn finish_pivot_raycast(&mut self, request: PivotRayCastRequest, result: Result<PickResult, String>) {
         match result {
-            Ok(RayCastResult::Hit(hit)) => {
+            Ok(PickResult::Hit(hit)) => {
                 let distance = (hit.position_ws - request.ray.origin_ws).length();
                 if hit.position_ws.is_finite() && distance.is_finite() && distance > self.camera.near.max(0.00001) {
                     self.active_pivot_orbit = Some(PivotOrbitState {
@@ -125,23 +128,29 @@ impl CameraController {
                         anchor_screen_pos: request.anchor_screen_pos,
                         distance,
                     });
+                    if request.pending_mouse_delta[0] != 0.0 || request.pending_mouse_delta[1] != 0.0 {
+                        self.rotate_camera(request.pending_mouse_delta);
+                        if let Some(dir) = self.camera.screen_ray_direction(request.anchor_screen_pos, request.viewport_size) {
+                            self.camera.position = hit.position_ws - dir * distance;
+                        }
+                    }
                 } else {
                     self.active_pivot_orbit = None;
                 }
             }
-            Ok(RayCastResult::Miss) => {
+            Ok(PickResult::Miss) => {
                 self.active_pivot_orbit = None;
             }
             Err(err) => {
-                log::warn!("pivot orbit raycast failed: {err}");
+                log::warn!("pivot orbit pick failed: {err}");
                 self.active_pivot_orbit = None;
             }
         }
     }
 
-    pub fn finish_drag_pan_raycast(&mut self, request: DragPanRayCastRequest, result: Result<RayCastResult, String>) {
+    pub fn finish_drag_pan_raycast(&mut self, request: DragPanRayCastRequest, result: Result<PickResult, String>) {
         match result {
-            Ok(RayCastResult::Hit(hit)) => {
+            Ok(PickResult::Hit(hit)) => {
                 let distance = (hit.position_ws - request.ray.origin_ws).length();
                 if hit.position_ws.is_finite() && distance.is_finite() && distance > self.min_camera_distance() {
                     self.active_drag_pan = Some(DragPanState {
@@ -152,11 +161,11 @@ impl CameraController {
                     self.active_drag_pan = None;
                 }
             }
-            Ok(RayCastResult::Miss) => {
+            Ok(PickResult::Miss) => {
                 self.active_drag_pan = None;
             }
             Err(err) => {
-                log::warn!("drag pan raycast failed: {err}");
+                log::warn!("drag pan pick failed: {err}");
                 self.active_drag_pan = None;
             }
         }
@@ -165,13 +174,13 @@ impl CameraController {
     pub fn finish_wheel_zoom_raycast(
         &mut self,
         request: WheelZoomRayCastRequest,
-        result: Result<RayCastResult, String>,
+        result: Result<PickResult, String>,
     ) {
         let anchor_ws = match result {
-            Ok(RayCastResult::Hit(hit)) if hit.position_ws.is_finite() => hit.position_ws,
-            Ok(RayCastResult::Hit(_)) | Ok(RayCastResult::Miss) => request.fallback_anchor_ws,
+            Ok(PickResult::Hit(hit)) if hit.position_ws.is_finite() => hit.position_ws,
+            Ok(PickResult::Hit(_)) | Ok(PickResult::Miss) => request.fallback_anchor_ws,
             Err(err) => {
-                log::warn!("wheel zoom raycast failed: {err}");
+                log::warn!("wheel zoom pick failed: {err}");
                 request.fallback_anchor_ws
             }
         };
@@ -190,11 +199,11 @@ impl CameraController {
         self.apply_wheel_zoom_delta(request.pending_wheel_delta, request.viewport_size);
     }
 
-    /// 根据窗口物理像素坐标生成世界空间射线，供 Renderer 在 after_prepare 阶段执行同步查询。
-    pub fn make_screen_raycast(&self, mouse_position: [f64; 2], viewport_size: glam::Vec2) -> Option<RayCastRay> {
+    /// 根据窗口物理像素坐标生成世界空间拾取射线。
+    pub fn make_screen_raycast(&self, mouse_position: [f64; 2], viewport_size: glam::Vec2) -> Option<PickRay> {
         let screen_pos = glam::vec2(mouse_position[0] as f32, mouse_position[1] as f32);
         let direction_ws = self.camera.screen_ray_direction(screen_pos, viewport_size)?;
-        Some(RayCastRay {
+        Some(PickRay {
             origin_ws: self.camera.position,
             direction_ws,
             t_min: 0.0,
@@ -202,12 +211,24 @@ impl CameraController {
         })
     }
 
-    /// 仅更新键盘与右键控制，不创建或保留需要 after_prepare 消费的导航查询与锚点。
+    /// 将物理像素位置转换为 [0, 1] 归一化视口坐标。
+    pub fn normalized_uv(mouse_position: [f64; 2], viewport_size: glam::Vec2) -> Option<[f32; 2]> {
+        if !viewport_size.is_finite() || viewport_size.min_element() <= 0.0 {
+            return None;
+        }
+        let uv = [
+            (mouse_position[0] as f32 / viewport_size.x).clamp(0.0, 1.0),
+            (mouse_position[1] as f32 / viewport_size.y).clamp(0.0, 1.0),
+        ];
+        (uv[0].is_finite() && uv[1].is_finite()).then_some(uv)
+    }
+
+    /// 仅更新键盘与右键控制，不创建或保留需要异步拾取消费的导航查询与锚点。
     pub fn update(&mut self, input_state: &InputState, viewport_size: glam::Vec2, delta_time: std::time::Duration) {
         self.update_impl(input_state, viewport_size, delta_time, false);
     }
 
-    /// 更新相机控制，并允许中键旋转、Shift+中键拖拽和滚轮通过 after_prepare 的 raycast 建立锚点。
+    /// 更新相机控制，并允许中键旋转、Shift+中键拖拽和滚轮通过异步拾取查询建立锚点。
     ///
     /// 未接入导航 pending raycast 的 Renderer 应继续调用 [`CameraController::update`]，
     /// 避免产生无人消费的同步查询请求。
@@ -305,7 +326,14 @@ impl CameraController {
     fn make_pivot_raycast(&self, mouse_position: [f64; 2], viewport_size: glam::Vec2) -> Option<PivotRayCastRequest> {
         let anchor_screen_pos = glam::vec2(mouse_position[0] as f32, mouse_position[1] as f32);
         let ray = self.make_screen_raycast(mouse_position, viewport_size)?;
-        Some(PivotRayCastRequest { ray, anchor_screen_pos })
+        let uv_norm = Self::normalized_uv(mouse_position, viewport_size)?;
+        Some(PivotRayCastRequest {
+            ray,
+            uv_norm,
+            anchor_screen_pos,
+            viewport_size,
+            pending_mouse_delta: [0.0, 0.0],
+        })
     }
 
     fn make_drag_pan_raycast(
@@ -314,7 +342,8 @@ impl CameraController {
         viewport_size: glam::Vec2,
     ) -> Option<DragPanRayCastRequest> {
         let ray = self.make_screen_raycast(mouse_position, viewport_size)?;
-        Some(DragPanRayCastRequest { ray })
+        let uv_norm = Self::normalized_uv(mouse_position, viewport_size)?;
+        Some(DragPanRayCastRequest { ray, uv_norm })
     }
 
     fn make_wheel_zoom_raycast(
@@ -325,7 +354,8 @@ impl CameraController {
     ) -> Option<WheelZoomRayCastRequest> {
         let anchor_screen_pos = glam::vec2(mouse_position[0] as f32, mouse_position[1] as f32);
         let direction_ws = self.camera.screen_ray_direction(anchor_screen_pos, viewport_size)?;
-        let ray = RayCastRay {
+        let uv_norm = Self::normalized_uv(mouse_position, viewport_size)?;
+        let ray = PickRay {
             origin_ws: self.camera.position,
             direction_ws,
             t_min: 0.0,
@@ -334,6 +364,7 @@ impl CameraController {
         let fallback_anchor_ws = self.camera.position + direction_ws * Self::WHEEL_ZOOM_FALLBACK_DISTANCE;
         Some(WheelZoomRayCastRequest {
             ray,
+            uv_norm,
             anchor_screen_pos,
             viewport_size,
             fallback_anchor_ws,
@@ -372,6 +403,10 @@ impl CameraController {
             MiddleButtonMode::PivotOrbit => {
                 if self.active_pivot_orbit.is_some() {
                     self.update_pivot_orbit(input_state, viewport_size);
+                } else if let Some(req) = self.pending_pivot_raycast.as_mut() {
+                    let delta = input_state.get_mouse_delta();
+                    req.pending_mouse_delta[0] += delta[0];
+                    req.pending_mouse_delta[1] += delta[1];
                 }
             }
             MiddleButtonMode::DragPan => {

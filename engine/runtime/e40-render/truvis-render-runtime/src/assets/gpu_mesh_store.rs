@@ -25,37 +25,48 @@ use truvis_render_foundation::frame_label::FrameLabel;
 
 use super::mesh_geometry::{GpuGeometry, MeshRenderData};
 
-/// 已提交到 graphics queue、但尚未确认完成的 mesh 上传任务。
-///
-/// 这里同时持有 staging/scratch/geometry/BLAS owner，是因为 timeline 到达前这些资源
-/// 都仍可能被 copy 或 acceleration build 命令引用，不能交给 resolver 或提前释放。
+enum SubmittedPayload {
+    Geometry {
+        staging_buffers: Vec<GfxBuffer>,
+        scratch_buffer: Option<GfxAccelerationScratchBuffer>,
+        geometries: Vec<GpuGeometry>,
+        blas: Option<GfxAcceleration>,
+    },
+    BlasOnly {
+        scratch_buffer: GfxAccelerationScratchBuffer,
+        blas: GfxAcceleration,
+    },
+}
+
+/// 已提交到 graphics queue、但尚未确认完成的 mesh 上传/BLAS 构建任务。
 struct SubmittedMeshUpload {
     semaphore_value: u64,
     handle: MeshAssetHandle,
     command_buffer: GfxCommandBuffer,
-    staging_buffers: Vec<GfxBuffer>,
-    scratch_buffer: GfxAccelerationScratchBuffer,
-    geometries: Vec<GpuGeometry>,
-    blas: GfxAcceleration,
+    payload: SubmittedPayload,
     name: String,
 }
 
-/// 已通过 timeline 检测确认完成的 mesh GPU 资源。
-///
-/// `GpuMeshStore` 接管该结构后，mesh 才会进入 `meshes` map，供 instance bridge
-/// 解析为 render-side 几何数据。
+enum CompletedPayload {
+    Geometry {
+        geometries: Vec<GpuGeometry>,
+        blas: Option<GfxAcceleration>,
+    },
+    BlasOnly {
+        blas: GfxAcceleration,
+    },
+}
+
 struct CompletedMeshUpload {
     handle: MeshAssetHandle,
-    geometries: Vec<GpuGeometry>,
-    blas: GfxAcceleration,
+    payload: CompletedPayload,
     name: String,
 }
 
-/// Mesh GPU 上传和 BLAS build 队列。
+/// Mesh GPU 上传与按需 BLAS 构建队列。
 ///
-/// 只在渲染线程使用。它在 graphics queue 上提交 vertex/index buffer copy 和 BLAS build，
-/// 因为 acceleration structure build 不应假设 transfer queue 支持。
-/// 完成检测同样通过 timeline semaphore 异步推进，避免帧循环在资产加载期间被 GPU 上传阻塞。
+/// 绑定 graphics queue family：光栅模式下仅上传 vertex/index buffer（零 BLAS/scratch 开销）；
+/// 光追模式下同步录制 BLAS 构建，或为已驻留几何直接补建 BLAS。
 struct MeshUploadQueue {
     command_pool: Option<GfxCommandPool>,
     timeline_semaphore: Option<GfxSemaphore>,
@@ -65,10 +76,6 @@ struct MeshUploadQueue {
 }
 
 impl MeshUploadQueue {
-    /// 创建只服务 mesh 上传和 BLAS build 的 graphics command pool 与 timeline。
-    ///
-    /// 这里绑定 graphics queue family，而不是 transfer queue family，是因为 BLAS build 属于
-    /// acceleration structure 命令，不能依赖独立 transfer queue 支持。
     fn new(device_ctx: GfxDeviceCtx<'_>, queue_ctx: GfxQueueCtx<'_>) -> Self {
         let command_pool = GfxCommandPool::new(
             device_ctx,
@@ -76,20 +83,17 @@ impl MeshUploadQueue {
             vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER,
             "AssetMeshUploadPool",
         );
-        let timeline_semaphore = { GfxSemaphore::new_timeline(device_ctx, 0, "AssetMeshUploadTimeline") };
+        let timeline_semaphore = GfxSemaphore::new_timeline(device_ctx, 0, "AssetMeshUploadTimeline");
 
         Self {
             command_pool: Some(command_pool),
             timeline_semaphore: Some(timeline_semaphore),
             next_timeline_value: 1,
             pending_uploads: VecDeque::new(),
-
             destroyed: false,
         }
     }
 
-    /// 沿用底层资源创建与队列提交的 fail-fast 契约；正常返回只表示已入队，不表示 GPU-ready。
-    /// 输入来自已验证的 CPU mesh registry；准备异常撤销本次资源，提交异常保留 pending owner。
     fn submit_mesh_upload(
         &mut self,
         resource_ctx: GfxResourceCtx<'_>,
@@ -97,6 +101,7 @@ impl MeshUploadQueue {
         queue_ctx: GfxQueueCtx<'_>,
         handle: MeshAssetHandle,
         data: &MeshData,
+        build_blas: bool,
     ) {
         let _span = tracy_client::span!("MeshUploadQueue::submit_mesh_upload");
         assert!(!self.destroyed, "MeshUploadQueue used after shutdown");
@@ -110,9 +115,8 @@ impl MeshUploadQueue {
         let command_pool = self.command_pool.as_ref().expect("MeshUploadQueue used after shutdown");
         let timeline_semaphore = self.timeline_semaphore.as_ref().expect("MeshUploadQueue used after shutdown");
         let target_value = self.next_timeline_value;
+
         for (submesh_index, submesh) in data.submeshes.iter().enumerate() {
-            // CPU submesh 数据在这里被转换为 render-side SoA 顶点布局与 index buffer。
-            // 一个 submesh 对应 BLAS 内一条 geometry，多个 geometry 共享 mesh 级 BLAS 生命周期。
             let vertex_count = submesh.positions.len();
             let index_count = submesh.indices.len();
             let submesh_name =
@@ -139,24 +143,25 @@ impl MeshUploadQueue {
             ));
 
             geometries.push(GpuGeometry {
-                vertex_buffer: vertex_buffer,
-                index_buffer: index_buffer,
+                vertex_buffer,
+                index_buffer,
             });
         }
 
-        // BLAS 输入直接引用刚创建的 device-local vertex/index buffer。后续 command buffer
-        // 会先完成 staging copy，再通过 barrier 保证 build 命令读取到复制后的内容。
-        let blas_inputs = geometries.iter().map(GpuGeometry::get_blas_geometry_info).collect::<Vec<_>>();
-        let (blas, scratch_buffer) = GfxAcceleration::new_blas_for_build(
-            resource_ctx,
-            device_ctx,
-            &blas_inputs,
-            vk::BuildAccelerationStructureFlagsKHR::empty(),
-            &name,
-        );
+        let blas_pair = if build_blas {
+            let blas_inputs = geometries.iter().map(GpuGeometry::get_blas_geometry_info).collect::<Vec<_>>();
+            Some(GfxAcceleration::new_blas_for_build(
+                resource_ctx,
+                device_ctx,
+                &blas_inputs,
+                vk::BuildAccelerationStructureFlagsKHR::empty(),
+                &name,
+            ))
+        } else {
+            None
+        };
 
         let command_buffer = GfxCommandBuffer::new(device_ctx, command_pool, "AssetMeshUploadCmd");
-
         command_buffer.begin(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT, "AssetMeshUpload");
         for (geometry, stage_pair) in geometries.iter().zip(staging_buffers.chunks_exact(2)) {
             let vertex_stage_buffer = &stage_pair[0];
@@ -179,7 +184,7 @@ impl MeshUploadQueue {
             );
         }
 
-        // geometry 同时供 BLAS 输入、光栅 vertex/index fetch 和 shader device-address 读取。
+        // geometry 同时供光栅 vertex/index fetch、shader device-address 读取和后续可选 BLAS build。
         let transfer_to_read_mask = GfxBarrierMask {
             src_stage: vk::PipelineStageFlags2::TRANSFER,
             src_access: vk::AccessFlags2::TRANSFER_WRITE,
@@ -204,6 +209,100 @@ impl MeshUploadQueue {
         }
         command_buffer.buffer_memory_barrier(vk::DependencyFlags::empty(), &barriers);
 
+        let (blas, scratch_buffer) = if let Some((blas, scratch_buffer)) = blas_pair {
+            Self::record_blas_build(&command_buffer, &geometries, &blas, &scratch_buffer);
+            (Some(blas), Some(scratch_buffer))
+        } else {
+            (None, None)
+        };
+        command_buffer.end();
+
+        let submit_info = GfxSubmitInfo::new(std::slice::from_ref(&command_buffer)).signal(
+            timeline_semaphore,
+            vk::PipelineStageFlags2::ALL_COMMANDS,
+            Some(target_value),
+        );
+        log::trace!(
+            "GpuMeshStore: prepared mesh {:?} '{}' submeshes={} build_blas={} timeline={}",
+            handle,
+            name,
+            geometries.len(),
+            build_blas,
+            target_value
+        );
+
+        self.pending_uploads.push_back(SubmittedMeshUpload {
+            semaphore_value: target_value,
+            handle,
+            command_buffer,
+            payload: SubmittedPayload::Geometry {
+                staging_buffers,
+                scratch_buffer,
+                geometries,
+                blas,
+            },
+            name,
+        });
+        self.next_timeline_value = next_value;
+        queue_ctx.gfx_queue().submit(vec![submit_info], None);
+    }
+
+    /// 为已经驻留在设备显存中的几何补建 BLAS，无需从 CPU 重新上传顶点/索引数据。
+    fn submit_blas_only_build(
+        &mut self,
+        resource_ctx: GfxResourceCtx<'_>,
+        device_ctx: GfxDeviceCtx<'_>,
+        queue_ctx: GfxQueueCtx<'_>,
+        handle: MeshAssetHandle,
+        geometries: &[GpuGeometry],
+        name: String,
+    ) {
+        let _span = tracy_client::span!("MeshUploadQueue::submit_blas_only_build");
+        assert!(!self.destroyed, "MeshUploadQueue used after shutdown");
+
+        let next_value = self.next_timeline_value.checked_add(1).expect("mesh upload timeline exhausted");
+        self.pending_uploads.try_reserve(1).expect("mesh upload pending capacity exhausted");
+        let command_pool = self.command_pool.as_ref().expect("MeshUploadQueue used after shutdown");
+        let timeline_semaphore = self.timeline_semaphore.as_ref().expect("MeshUploadQueue used after shutdown");
+        let target_value = self.next_timeline_value;
+
+        let blas_inputs = geometries.iter().map(GpuGeometry::get_blas_geometry_info).collect::<Vec<_>>();
+        let (blas, scratch_buffer) = GfxAcceleration::new_blas_for_build(
+            resource_ctx,
+            device_ctx,
+            &blas_inputs,
+            vk::BuildAccelerationStructureFlagsKHR::empty(),
+            &name,
+        );
+
+        let command_buffer = GfxCommandBuffer::new(device_ctx, command_pool, "AssetMeshBlasBuildCmd");
+        command_buffer.begin(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT, "AssetMeshBlasBuild");
+        Self::record_blas_build(&command_buffer, geometries, &blas, &scratch_buffer);
+        command_buffer.end();
+
+        let submit_info = GfxSubmitInfo::new(std::slice::from_ref(&command_buffer)).signal(
+            timeline_semaphore,
+            vk::PipelineStageFlags2::ALL_COMMANDS,
+            Some(target_value),
+        );
+        self.pending_uploads.push_back(SubmittedMeshUpload {
+            semaphore_value: target_value,
+            handle,
+            command_buffer,
+            payload: SubmittedPayload::BlasOnly { scratch_buffer, blas },
+            name,
+        });
+        self.next_timeline_value = next_value;
+        queue_ctx.gfx_queue().submit(vec![submit_info], None);
+    }
+
+    fn record_blas_build(
+        command_buffer: &GfxCommandBuffer,
+        geometries: &[GpuGeometry],
+        blas: &GfxAcceleration,
+        scratch_buffer: &GfxAccelerationScratchBuffer,
+    ) {
+        let blas_inputs = geometries.iter().map(GpuGeometry::get_blas_geometry_info).collect::<Vec<_>>();
         let blas_geometries = blas_inputs.iter().map(|blas_input| blas_input.geometry).collect::<Vec<_>>();
         let range_infos = blas_inputs.iter().map(|blas_input| blas_input.range).collect::<Vec<_>>();
         let build_geometry_info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
@@ -216,62 +315,36 @@ impl MeshUploadQueue {
                 device_address: scratch_buffer.device_address(),
             });
         command_buffer.build_acceleration_structure(&build_geometry_info, &range_infos);
-        // BLAS build 完成后马上建立 read barrier，保证后续 TLAS build 或 ray tracing shader
-        // 读取同一个 BLAS handle/device address 时能看到完整加速结构内容。
         command_buffer.memory_barrier(&[vk::MemoryBarrier2 {
             src_stage_mask: vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR,
             src_access_mask: vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR,
             dst_stage_mask: vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR
-                | vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR,
+                | vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR
+                | vk::PipelineStageFlags2::COMPUTE_SHADER,
             dst_access_mask: vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR | vk::AccessFlags2::SHADER_READ,
             ..Default::default()
         }]);
-        command_buffer.end();
-        let submit_info = GfxSubmitInfo::new(std::slice::from_ref(&command_buffer)).signal(
-            timeline_semaphore,
-            vk::PipelineStageFlags2::ALL_COMMANDS,
-            Some(target_value),
-        );
-        // 提交前完成诊断，native submit 前由 pending 接管资源。
-        log::trace!(
-            "GpuMeshStore: prepared mesh {:?} '{}' submeshes={} timeline={}",
-            handle,
-            name,
-            geometries.len(),
-            target_value
-        );
-        let batches = vec![submit_info];
-
-        // 从进入 submit 起不能假设提交失败意味着 GPU 未使用；pending 必须先接管完整 owner。
-        self.pending_uploads.push_back(SubmittedMeshUpload {
-            semaphore_value: target_value,
-            handle,
-            command_buffer: command_buffer,
-            staging_buffers: staging_buffers,
-            scratch_buffer: scratch_buffer,
-            geometries: geometries,
-            blas: blas,
-            name,
-        });
-        self.next_timeline_value = next_value;
-
-        queue_ctx.gfx_queue().submit(batches, None);
     }
 
-    /// 非阻塞推进上传队列，并将已完成资源交给 consumer。
     fn update(&mut self, resource_ctx: GfxResourceCtx<'_>, device_ctx: GfxDeviceCtx<'_>) -> Vec<CompletedMeshUpload> {
         let _span = tracy_client::span!("MeshUploadQueue::update");
-
         let device = device_ctx.device();
         let timeline_semaphore = self.timeline_semaphore.as_ref().expect("MeshUploadQueue used after shutdown");
-        // 查询失败不能伪装成尚未完成，否则设备错误会使 mesh 永久停在 pending。
         let current_value = unsafe { device.get_semaphore_counter_value(timeline_semaphore.handle()) }
             .expect("failed to query mesh upload timeline");
         self.collect_completed(resource_ctx, device_ctx, current_value, DestroyReason::DeferredCleanup)
     }
 
-    /// 仅消费已确认完成的任务；先保留目标，再回收本次 command/staging/scratch。
-    /// 仅释放 timeline 已完成任务的临时资源，将结果交给调用方安装。
+    fn wait_all(&mut self, resource_ctx: GfxResourceCtx<'_>, device_ctx: GfxDeviceCtx<'_>) -> Vec<CompletedMeshUpload> {
+        let last_value = self.pending_uploads.back().map_or(0, |upload| upload.semaphore_value);
+        if last_value != 0 {
+            const WAIT_SEMAPHORE_TIMEOUT_NS: u64 = 30 * 1000 * 1000 * 1000;
+            let timeline_semaphore = self.timeline_semaphore.as_ref().expect("MeshUploadQueue timeline missing");
+            timeline_semaphore.wait_timeline(device_ctx, last_value, WAIT_SEMAPHORE_TIMEOUT_NS);
+        }
+        self.collect_completed(resource_ctx, device_ctx, last_value, DestroyReason::ImmediateRelease)
+    }
+
     fn collect_completed(
         &mut self,
         resource_ctx: GfxResourceCtx<'_>,
@@ -284,47 +357,56 @@ impl MeshUploadQueue {
         while self.pending_uploads.front().is_some_and(|upload| current_value >= upload.semaphore_value) {
             let upload = self.pending_uploads.pop_front().unwrap();
             command_pool.free_command_buffers(device_ctx, vec![upload.command_buffer]);
-            completed.push(CompletedMeshUpload {
-                handle: upload.handle,
-                geometries: upload.geometries,
-                blas: upload.blas,
-                name: upload.name,
-            });
-            for staging_buffer in upload.staging_buffers {
-                staging_buffer.destroy(resource_ctx, reason);
+            match upload.payload {
+                SubmittedPayload::Geometry {
+                    staging_buffers,
+                    scratch_buffer,
+                    geometries,
+                    blas,
+                } => {
+                    completed.push(CompletedMeshUpload {
+                        handle: upload.handle,
+                        payload: CompletedPayload::Geometry { geometries, blas },
+                        name: upload.name,
+                    });
+                    for staging_buffer in staging_buffers {
+                        staging_buffer.destroy(resource_ctx, reason);
+                    }
+                    if let Some(scratch_buffer) = scratch_buffer {
+                        scratch_buffer.destroy(resource_ctx, reason);
+                    }
+                }
+                SubmittedPayload::BlasOnly { scratch_buffer, blas } => {
+                    completed.push(CompletedMeshUpload {
+                        handle: upload.handle,
+                        payload: CompletedPayload::BlasOnly { blas },
+                        name: upload.name,
+                    });
+                    scratch_buffer.destroy(resource_ctx, reason);
+                }
             }
-            upload.scratch_buffer.destroy(resource_ctx, reason);
         }
-
         completed
     }
 
-    /// 关闭上传队列并释放仍未交给 GpuMeshStore 的资源。
-    /// 超时或设备错误时保留完整 pending 与同步资源并传播失败，不承诺设备恢复。
     fn shutdown(&mut self, resource_ctx: GfxResourceCtx<'_>, device_ctx: GfxDeviceCtx<'_>) {
         if self.destroyed {
             return;
         }
-        let timeline_semaphore = self.timeline_semaphore.as_ref().expect("MeshUploadQueue timeline missing");
-        let last_value = self.pending_uploads.back().map_or(0, |upload| upload.semaphore_value);
-        if last_value != 0 {
-            const WAIT_SEMAPHORE_TIMEOUT_NS: u64 = 30 * 1000 * 1000 * 1000;
-            timeline_semaphore.wait_timeline(device_ctx, last_value, WAIT_SEMAPHORE_TIMEOUT_NS);
-        }
-        let completed = self.collect_completed(resource_ctx, device_ctx, last_value, DestroyReason::Shutdown);
+        let completed = self.wait_all(resource_ctx, device_ctx);
         let timeline_semaphore = self.timeline_semaphore.take().expect("MeshUploadQueue timeline missing");
         let mut command_pool = self.command_pool.take().expect("MeshUploadQueue command pool missing");
         for upload in completed {
-            GpuMesh::destroy_resources(
-                upload.geometries,
-                upload.blas,
-                resource_ctx,
-                device_ctx,
-                DestroyReason::Shutdown,
-            );
+            match upload.payload {
+                CompletedPayload::Geometry { geometries, blas } => {
+                    GpuMesh::destroy_resources(geometries, blas, resource_ctx, device_ctx, DestroyReason::Shutdown);
+                }
+                CompletedPayload::BlasOnly { blas } => {
+                    blas.destroy(resource_ctx, device_ctx, DestroyReason::Shutdown);
+                }
+            }
         }
         timeline_semaphore.destroy(device_ctx);
-
         command_pool.destroy(device_ctx);
         self.destroyed = true;
     }
@@ -337,7 +419,6 @@ impl MeshUploadQueue {
     ) -> GfxBuffer {
         let total_size = VertexLayoutSoA3D::buffer_size(vertex_count) as vk::DeviceSize;
         let stage_buffer = GfxBuffer::new_stage_buffer(resource_ctx, total_size, debug_name);
-        // CPU registry 已校验属性长度；按 SoA 布局复制 positions/normals/tangents/uvs。
         unsafe {
             ptr::copy_nonoverlapping(
                 data.positions.as_ptr() as *const u8,
@@ -361,7 +442,6 @@ impl MeshUploadQueue {
             );
         }
         stage_buffer.flush(resource_ctx, 0, total_size);
-
         stage_buffer
     }
 
@@ -370,11 +450,9 @@ impl MeshUploadQueue {
         indices: &[u32],
         debug_name: impl AsRef<str>,
     ) -> GfxBuffer {
-        // index buffer 不需要额外重排，直接写入 staging 后由上传命令复制到 device-local buffer。
         let mut stage_buffer =
             GfxBuffer::new_stage_buffer(resource_ctx, size_of_val(indices) as vk::DeviceSize, debug_name);
         stage_buffer.transfer_data_by_mmap(resource_ctx, indices);
-
         stage_buffer
     }
 }
@@ -385,14 +463,17 @@ impl Drop for MeshUploadQueue {
     }
 }
 
+struct GpuMeshBlas {
+    blas: GfxAcceleration,
+    device_address: vk::DeviceAddress,
+}
+
 /// resolver 可见的 GPU-ready mesh 缓存。
 ///
-/// `geometries` 服务光栅化 draw 和 BLAS geometry 输入，`blas`/`blas_device_address`
-/// 服务 TLAS 构建；二者共享同一批 vertex/index buffer，避免 mesh 在 runtime 内出现两套 GPU 表示。
+/// 几何 buffer 常驻以供光栅化与高亮描边直接复用；`blas` 仅在激活模式声明 `tlas = true` 时按需构建。
 struct GpuMesh {
     geometries: Vec<GpuGeometry>,
-    blas: GfxAcceleration,
-    blas_device_address: vk::DeviceAddress,
+    blas: Option<GpuMeshBlas>,
 }
 
 struct RetiredMesh {
@@ -402,10 +483,9 @@ struct RetiredMesh {
 }
 
 impl GpuMesh {
-    /// 已完成或已跨过退役安全点的 mesh 资源共用此回收边界。
     fn destroy_resources(
         geometries: Vec<GpuGeometry>,
-        blas: GfxAcceleration,
+        blas: Option<GfxAcceleration>,
         resource_ctx: GfxResourceCtx<'_>,
         device_ctx: GfxDeviceCtx<'_>,
         reason: DestroyReason,
@@ -413,38 +493,42 @@ impl GpuMesh {
         for geometry in geometries {
             geometry.destroy(resource_ctx, reason);
         }
-        blas.destroy(resource_ctx, device_ctx, reason);
+        if let Some(blas) = blas {
+            blas.destroy(resource_ctx, device_ctx, reason);
+        }
     }
 
     fn destroy(self, resource_ctx: GfxResourceCtx<'_>, device_ctx: GfxDeviceCtx<'_>, reason: DestroyReason) {
-        Self::destroy_resources(self.geometries, self.blas, resource_ctx, device_ctx, reason);
+        Self::destroy_resources(
+            self.geometries,
+            self.blas.map(|entry| entry.blas),
+            resource_ctx,
+            device_ctx,
+            reason,
+        );
     }
 }
 
-/// 渲染侧 mesh 资产上传与 BLAS 缓存。
-///
-/// 它把 `MeshAssetHandle` 解析为光栅化和 ray tracing 共用的 GPU 几何数据。
+/// 渲染侧 mesh 资产上传与按需 BLAS 缓存。
 pub struct GpuMeshStore {
     meshes: SecondaryMap<MeshAssetHandle, GpuMesh>,
-    pending_meshes: HashSet<MeshAssetHandle>,
+    pending_geometry: HashSet<MeshAssetHandle>,
+    pending_blas: HashSet<MeshAssetHandle>,
     retired_resources: Vec<RetiredMesh>,
     upload_queue: MeshUploadQueue,
     current_frame_id: u64,
 }
 
-/// mesh 上传阶段对资源对账暴露的结构化结果。
 impl GpuMeshStore {
     pub(crate) fn begin_frame(&mut self, current_frame_id: u64) {
         self.current_frame_id = current_frame_id;
     }
 
-    /// 创建 mesh 管理器。
-    ///
-    /// 内部 command pool 绑定 graphics queue family，因为 BLAS build 不能假设 transfer queue 支持。
     pub fn new(device_ctx: GfxDeviceCtx<'_>, queue_ctx: GfxQueueCtx<'_>, current_frame_id: u64) -> Self {
         Self {
             meshes: SecondaryMap::new(),
-            pending_meshes: HashSet::new(),
+            pending_geometry: HashSet::new(),
+            pending_blas: HashSet::new(),
             retired_resources: Vec::new(),
             upload_queue: MeshUploadQueue::new(device_ctx, queue_ctx),
             current_frame_id,
@@ -455,17 +539,60 @@ impl GpuMeshStore {
         &mut self,
         handle: MeshAssetHandle,
         data: &MeshData,
+        build_blas: bool,
         resource_ctx: GfxResourceCtx<'_>,
         device_ctx: GfxDeviceCtx<'_>,
         queue_ctx: GfxQueueCtx<'_>,
     ) {
-        if self.needs_upload(handle) {
-            self.upload_queue.submit_mesh_upload(resource_ctx, device_ctx, queue_ctx, handle, data);
-            self.pending_meshes.insert(handle);
+        if let Some(mesh) = self.meshes.get(handle) {
+            // 几何已驻留但当前模式需要 BLAS：直接引用设备地址补建 BLAS，零 CPU 顶点重传。
+            if build_blas && mesh.blas.is_none() && !self.pending_blas.contains(&handle) {
+                self.upload_queue.submit_blas_only_build(
+                    resource_ctx,
+                    device_ctx,
+                    queue_ctx,
+                    handle,
+                    &mesh.geometries,
+                    data.name.clone(),
+                );
+                self.pending_blas.insert(handle);
+            }
+            return;
+        }
+        if self.pending_geometry.contains(&handle) {
+            return;
+        }
+        self.upload_queue.submit_mesh_upload(resource_ctx, device_ctx, queue_ctx, handle, data, build_blas);
+        self.pending_geometry.insert(handle);
+        if build_blas {
+            self.pending_blas.insert(handle);
         }
     }
 
-    /// 即使本帧没有绑定，也要推进 graphics timeline、回收临时资源并发布完成的 BLAS。
+    /// 在 GPU idle 安全点（如从光追切回光栅时）释放全部 BLAS，保留常驻几何 buffer。
+    pub(super) fn release_all_blas(
+        &mut self,
+        assets: &SlotMap<MeshAssetHandle, super::MeshRecord>,
+        resource_ctx: GfxResourceCtx<'_>,
+        device_ctx: GfxDeviceCtx<'_>,
+    ) {
+        let completed = self.upload_queue.wait_all(resource_ctx, device_ctx);
+        for finished in completed {
+            self.apply_completed(finished, assets, resource_ctx, device_ctx);
+        }
+        self.pending_blas.clear();
+        let mut released_count = 0usize;
+        for (_, mesh) in self.meshes.iter_mut() {
+            if let Some(entry) = mesh.blas.take() {
+                entry.blas.destroy(resource_ctx, device_ctx, DestroyReason::ImmediateRelease);
+                released_count += 1;
+            }
+        }
+        if released_count > 0 {
+            log::info!("GpuMeshStore: released {released_count} mesh BLAS objects (geometry kept resident)");
+        }
+    }
+
     pub(super) fn poll(
         &mut self,
         assets: &SlotMap<MeshAssetHandle, super::MeshRecord>,
@@ -474,31 +601,73 @@ impl GpuMeshStore {
     ) {
         self.reclaim_retired_resources(resource_ctx, device_ctx);
         for finished in self.upload_queue.update(resource_ctx, device_ctx) {
-            let handle = finished.handle;
-            let duplicate = self.meshes.contains_key(handle);
-            if !assets.contains_key(handle) || duplicate {
-                if duplicate {
-                    log::error!("GpuMeshStore: reject duplicate upload for immutable mesh {:?}", handle);
-                }
-                self.pending_meshes.remove(&handle);
-                GpuMesh::destroy_resources(
-                    finished.geometries,
-                    finished.blas,
-                    resource_ctx,
-                    device_ctx,
-                    DestroyReason::DeferredCleanup,
-                );
-                continue;
-            }
-            self.install_uploaded_mesh(device_ctx, finished);
-            self.pending_meshes.remove(&handle);
+            self.apply_completed(finished, assets, resource_ctx, device_ctx);
         }
     }
 
-    /// 移除 scene mesh 对应的 GPU-ready cache。
-    ///
-    /// 已提交的上传/BLAS build 只能等待 timeline 自然完成；completion 会再次检查 CPU registry
-    /// 中的 generational handle，不会把已删除 mesh 重新发布。
+    fn apply_completed(
+        &mut self,
+        finished: CompletedMeshUpload,
+        assets: &SlotMap<MeshAssetHandle, super::MeshRecord>,
+        resource_ctx: GfxResourceCtx<'_>,
+        device_ctx: GfxDeviceCtx<'_>,
+    ) {
+        let handle = finished.handle;
+        match finished.payload {
+            CompletedPayload::Geometry { geometries, blas } => {
+                self.pending_geometry.remove(&handle);
+                if blas.is_some() {
+                    self.pending_blas.remove(&handle);
+                }
+                let duplicate = self.meshes.contains_key(handle);
+                if !assets.contains_key(handle) || duplicate {
+                    if duplicate {
+                        log::error!("GpuMeshStore: reject duplicate upload for immutable mesh {:?}", handle);
+                    }
+                    GpuMesh::destroy_resources(
+                        geometries,
+                        blas,
+                        resource_ctx,
+                        device_ctx,
+                        DestroyReason::DeferredCleanup,
+                    );
+                    return;
+                }
+                let blas_entry = blas.map(|blas| {
+                    let device_address = blas.device_address(device_ctx);
+                    GpuMeshBlas { blas, device_address }
+                });
+                log::trace!(
+                    "GpuMeshStore: mesh {:?} '{}' is GPU ready (blas={})",
+                    handle,
+                    finished.name,
+                    blas_entry.is_some()
+                );
+                self.meshes.insert(
+                    handle,
+                    GpuMesh {
+                        geometries,
+                        blas: blas_entry,
+                    },
+                );
+            }
+            CompletedPayload::BlasOnly { blas } => {
+                self.pending_blas.remove(&handle);
+                let Some(mesh) = assets.contains_key(handle).then(|| self.meshes.get_mut(handle)).flatten() else {
+                    blas.destroy(resource_ctx, device_ctx, DestroyReason::DeferredCleanup);
+                    return;
+                };
+                if mesh.blas.is_some() {
+                    blas.destroy(resource_ctx, device_ctx, DestroyReason::DeferredCleanup);
+                    return;
+                }
+                let device_address = blas.device_address(device_ctx);
+                log::trace!("GpuMeshStore: built BLAS for resident mesh {:?} addr={:#x}", handle, device_address);
+                mesh.blas = Some(GpuMeshBlas { blas, device_address });
+            }
+        }
+    }
+
     pub fn remove_meshes(&mut self, handles: &[MeshAssetHandle]) {
         for &handle in handles {
             let Some(mesh) = self.meshes.remove(handle) else {
@@ -512,45 +681,14 @@ impl GpuMeshStore {
         }
     }
 
-    pub(crate) fn needs_upload(&self, handle: MeshAssetHandle) -> bool {
-        !self.meshes.contains_key(handle) && !self.pending_meshes.contains(&handle)
-    }
-
-    /// 按 CPU registry 的完整 membership 清理已经删除的 render-side mesh。
-    ///
-    /// 首期 mesh 内容不可变；这里仅处理资源生命周期，不支持同 handle 的内容替换。
     pub(super) fn remove_stale_meshes(&mut self, assets: &SlotMap<MeshAssetHandle, super::MeshRecord>) -> bool {
-        let stale_handles = self
-            .meshes
-            .keys()
-            .filter(|handle| !assets.contains_key(*handle))
-            .collect::<Vec<_>>();
+        let stale_handles =
+            self.meshes.keys().filter(|handle| !assets.contains_key(*handle)).collect::<Vec<_>>();
         if stale_handles.is_empty() {
             return false;
         }
-
         self.remove_meshes(&stale_handles);
         true
-    }
-
-    fn install_uploaded_mesh(&mut self, device_ctx: GfxDeviceCtx<'_>, finished: CompletedMeshUpload) {
-        let blas_device_address = finished.blas.device_address(device_ctx);
-        // 缓存 BLAS device address，后续构建 TLAS 时无需重新查询 Vulkan handle。
-        log::trace!(
-            "GpuMeshStore: mesh {:?} '{}' is GPU ready, blas_address={:#x}",
-            finished.handle,
-            finished.name,
-            blas_device_address
-        );
-
-        self.meshes.insert(
-            finished.handle,
-            GpuMesh {
-                geometries: finished.geometries,
-                blas: finished.blas,
-                blas_device_address,
-            },
-        );
     }
 
     fn reclaim_retired_resources(&mut self, resource_ctx: GfxResourceCtx<'_>, device_ctx: GfxDeviceCtx<'_>) {
@@ -562,23 +700,14 @@ impl GpuMeshStore {
                 index += 1;
                 continue;
             }
-            // 仅取走已跨过安全窗口的对象。
             let retired = self.retired_resources.swap_remove(index);
-            {
-                retired.mesh.destroy(resource_ctx, device_ctx, DestroyReason::DeferredCleanup)
-            };
-
-            {
-                log::debug!("GpuMeshStore: reclaimed mesh {:?} after FIF window", retired.handle);
-            };
+            retired.mesh.destroy(resource_ctx, device_ctx, DestroyReason::DeferredCleanup);
+            log::debug!("GpuMeshStore: reclaimed mesh {:?} after FIF window", retired.handle);
         }
     }
 
-    /// 关闭上传队列并释放所有 mesh GPU 资源；调用方必须已停止消费者并等待其 GPU 使用完成。
-    /// 上传 timeline 只证明上传/build 完成，不能替代已发布 mesh 的 frame 使用安全点。
     pub fn destroy(mut self, resource_ctx: GfxResourceCtx<'_>, device_ctx: GfxDeviceCtx<'_>) {
         self.upload_queue.shutdown(resource_ctx, device_ctx);
-
         for (_, mesh) in self.meshes.drain() {
             mesh.destroy(resource_ctx, device_ctx, DestroyReason::Shutdown);
         }
@@ -589,15 +718,19 @@ impl GpuMeshStore {
 }
 
 impl GpuMeshStore {
-    pub(super) fn is_ready(&self, handle: MeshAssetHandle) -> bool {
-        self.meshes.contains_key(handle)
+    pub(super) fn is_ready(&self, handle: MeshAssetHandle, require_blas: bool) -> bool {
+        self.meshes.get(handle).is_some_and(|mesh| !require_blas || mesh.blas.is_some())
+    }
+
+    pub(super) fn geometries(&self, handle: MeshAssetHandle) -> Option<&[GpuGeometry]> {
+        self.meshes.get(handle).map(|mesh| mesh.geometries.as_slice())
     }
 
     pub(super) fn resolve_mesh(&self, handle: MeshAssetHandle) -> Option<MeshRenderData<'_>> {
         let mesh = self.meshes.get(handle)?;
         Some(MeshRenderData {
             geometries: mesh.geometries.as_slice(),
-            blas_device_address: Some(mesh.blas_device_address),
+            blas_device_address: mesh.blas.as_ref().map(|entry| entry.device_address),
         })
     }
 }

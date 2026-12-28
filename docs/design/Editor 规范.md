@@ -81,8 +81,8 @@ Web Inspector 的 slider 在一次 pointer/keyboard 交互中只提交一个最�
 触发不能产生重复 command。重新开始交互后允许再次提交相同值，失败也能重试。该约束只优化
 Web 请求边界，不改变 World 的重复 mutation 去重和 scene version 规则。
 
-selection 由 Renderer 唯一持有：灯光图标在 update 通过 CPU 屏幕命中更新，网格在 after_prepare
-取得 GPU raycast 结果后更新。两者共用 tagged selection DTO 与通知；灯光 ID 包含类别和 generation。
+selection 由 Renderer 唯一持有：灯光图标在 update 通过 CPU 屏幕命中更新，网格在后续帧 update
+零阻塞回收异步 GPU 拾取结果后更新。两者共用 tagged selection DTO 与通知；灯光 ID 包含类别和 generation。
 WebView 定期查询 selection，通知丢失时无需依赖 scene version 变化即可恢复。
 Web 只保留一个 `inspectedObject`，可检查 Node、Light 或 Environment。左栏选择节点通过 `SelectNode` 同步 Renderer selection。
 只有实际 selection 变化才更新检查对象，重复轮询不抢占左栏选择。材质编辑绑定当前节点引用的共享材质。

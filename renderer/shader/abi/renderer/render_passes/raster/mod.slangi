@@ -1,24 +1,71 @@
+#pragma once
+
 #include "abi/engine/mod.slangi"
 
+/// PBR 光栅化渲染模式 ABI（Shadow / GBuffer / Deferred Lighting）。
 namespace renderer
 {
 namespace render_passes
 {
 namespace raster
 {
-/// raster pass 的 per-draw push constants。
-///
-/// 帧数据和 scene root 复用全局 descriptor，避免将 UBO 当作 device address buffer。
-/// instance/submesh 由 CPU draw loop 按 draw call 写入，shader 复用 `SceneAccess` 的索引规则。
-struct PushConstants
+
+/// pass-local descriptor set 编号，紧跟全局 set 之后。
+static const uint SET_NUM = engine::binding::GLOBAL_SETS_COUNT;
+
+/// 调试输出通道。
+static const uint DEBUG_CHANNEL_FINAL = 0;
+static const uint DEBUG_CHANNEL_BASE_COLOR = 1;
+static const uint DEBUG_CHANNEL_WORLD_NORMAL = 2;
+static const uint DEBUG_CHANNEL_METALLIC = 3;
+static const uint DEBUG_CHANNEL_ROUGHNESS = 4;
+static const uint DEBUG_CHANNEL_EMISSIVE = 5;
+static const uint DEBUG_CHANNEL_DEPTH = 6;
+static const uint DEBUG_CHANNEL_SHADOW = 7;
+static const uint DEBUG_CHANNEL_INSTANCE_ID = 8;
+
+/// 主阴影贴图无效光源索引（0xFFFFFFFF 表示当前阴影来自首个 AreaLight 或未启用）。
+static const uint INVALID_SHADOW_LIGHT_INDEX = 0xFFFFFFFFu;
+
+/// 阴影深度 pass per-draw push constants（80 字节，16 字节对齐）。
+struct ShadowPushConstants
+{
+    float4x4 light_view_proj;
+    uint instance_idx;
+    uint submesh_idx;
+    uint alpha_test_enabled;
+    /// 显式 padding，保持 push constant 16 字节对齐。
+    uint _padding_0;
+};
+
+/// GBuffer MRT pass per-draw push constants（16 字节）。
+struct GbufferPushConstants
 {
     /// 当前 draw 对应的稳定 instance slot。
     uint instance_idx;
     /// 当前 draw 对应的 instance-local submesh index。
     uint submesh_idx;
     /// 显式 padding，保持 push constant 16 字节对齐。
+    uint _padding_0;
     uint _padding_1;
-    uint _padding_2;
+};
+
+/// 延迟光照 compute pass push constants（112 字节，16 字节对齐）。
+struct LightingPushConstants
+{
+    float4x4 shadow_view_proj;
+    uint2 image_size;
+    uint2 shadow_map_size;
+    float sky_brightness;
+    float ambient_ibl_scale;
+    float shadow_bias;
+    uint shadow_enabled;
+    /// 当前主阴影对应的 SpotLight 索引；INVALID_SHADOW_LIGHT_INDEX 表示无聚光灯阴影（回退主 AreaLight）。
+    uint shadowed_spot_index;
+    uint direct_lighting_enabled;
+    uint debug_channel;
+    /// 显式 padding，保持结构体大小为 16 字节倍数。
+    uint _padding_0;
 };
 
 }

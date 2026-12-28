@@ -23,10 +23,11 @@ Runtime 不感知 GUI、selection outline、具体 RT subsystem 或 Editor contr
 |---|---|---|
 | `init_after_window` | 创建 surface、swapchain 和 present owner | `RenderRuntimeInitCtx` |
 | `begin_frame` | 时间快照、FIF 等待、命令池重置、延迟释放 | 无公开 ctx |
-| `update_phase` | 同步 frame state、获取 present image、应用资产加载完成 | World、资产、导入和配置入口 |
-| `prepare` | CPU scene、asset、instance 转为 GPU 可见快照 | 不直接暴露完整 owner |
-| `ray_cast_phase` | 对 prepare 后 GPU scene 做同步查询 | `RenderRuntimeRayCastCtx` |
-| `render_phase` | 提供只读 scene、present 和 timing 视图 | `RenderRuntimeRenderCtx` |
+| `reconfigure` | 帧间 GPU idle 安全点切换激活模式与底座 `BaseCapabilities` | `RenderRuntimeReconfigureCtx` |
+| `update_phase` | 同步 frame state、获取 present image、应用资产加载完成、提供 `completed_frame_id` | `RenderRuntimeUpdateCtx` |
+| `prepare_base` | 同步资产（BLAS 按需）与底座 `BaseSceneServices` | 无直接公开 ctx |
+| `prepare_render_world` | 增量同步激活模式的 `ModeRenderWorld`、上传异步拾取查询、准备公用描边绘制列表 | `RenderRuntimePrepareCtx` |
+| `render_phase` | 提供只读 `BaseSceneView`、present 和 timing 视图 | `RenderRuntimeRenderCtx` |
 | `present` | 提交 present queue | 无公开 ctx |
 | `end_frame` | 推进 frame id 和 FIF label | 无公开 ctx |
 | `shutdown` | Runtime destroy 前释放上层资源 | `RenderRuntimeShutdownCtx` |
@@ -40,10 +41,10 @@ Renderer hook 与 Runtime phase 一一对应但不等价：
 
 - `init` 创建 Renderer-owned 状态和子系统资源。
 - `on_input` 消费输入并决定 camera、GUI 和业务命令的优先级。
-- `update` 修改 CPU scene、camera、配置和 Editor 请求。
-- `render_frame_input` 提供当前/上一主视图与 jitter 快照，Runtime 在 `prepare` 中读取。
-- `after_prepare` 在 GPU scene 更新提交后处理即时查询，例如 picking；同步 raycast
-  依赖同 graphics queue 顺序并等待自己的 fence，不把 prepare 返回当成 GPU 完成。
+- `initial_base_capabilities` / `has_pending_reconfigure` / `reconfigure` 声明启动能力并在帧间 GPU idle 安全点完成模式热切换。
+- `update` 开头零阻塞回收已完成 GPU 帧的异步拾取结果，再修改 CPU scene、camera、配置和 Editor 请求。
+- `render_frame_input` 提供当前/上一主视图与 jitter 快照，Runtime 在 `prepare_base` 中读取。
+- `prepare_render_world` 在底座 `prepare_base` 后同步激活模式的 `ModeRenderWorld`、上传本帧拾取查询，并从权威 `GameWorld` + `AssetSystem` 收集选中描边绘制指令。
 - `render` 创建 RenderGraph 并决定 pass 顺序。
 - `render` 返回本帧主视图是否已使用 prepare 场景快照并完成 submit；Loop 随即调用
   `RenderRuntime::finish_rendered_frame` 确认实例历史，然后进入 present。
@@ -55,8 +56,8 @@ Renderer hook 与 Runtime phase 一一对应但不等价：
 ## 主体 Renderer 的帧快照
 
 `TruvisRenderer::update` 完成交互和 World mutation 后，保存本帧 `RenderView` 及 CPU overlay 展示快照。
-`render_frame_input`、主图 prepare、overlay 和 Offline 累计签名使用该视图；after_prepare 相机查询引起的变化下一帧才进入快照。
-after_prepare 的网格 picking 通过统一 selection 提交入口清除旧 gizmo，render 依据最终 selection 生成顶点，不访问 World。
+`render_frame_input`、主图 prepare、overlay 和 Offline 累计签名使用该视图；异步拾取结果在后续帧 `update` 阶段回收后生效。
+网格 picking 命中通过统一 selection 提交入口清除旧 gizmo，render 依据最终 selection 生成顶点，不访问 World。
 每帧输入只消费一次，展示可在 mutation 后刷新；上传不修改展示语义。
 
 上传提交与主视图提交分别确认：前者推进当前 FIF 的数据版本，后者推进相机/实例运动历史。
@@ -97,7 +98,7 @@ device/device-info/timeline，但保留资源和队列能力，例如 ImGui 在 
 
 - update 可以改变 CPU 语义状态，render 只能读取 prepare 后的 GPU 状态。
 - prepare 是 CPU scene 到 GPU scene 的语义翻译边界。
-- after_prepare 只允许需要即时结果的同步查询。
+- 异步拾取通过 per-FIF `PickReadbackRing` 零阻塞提交与回收，不在渲染线程使用阻塞 fence。
 - Renderer 决定具体 pass 顺序，Runtime 不反向编排产品能力。
 - Renderer/Subsystem 资源必须在 Runtime destroy 之前显式释放。
 
@@ -110,11 +111,11 @@ device/device-info/timeline，但保留资源和队列能力，例如 ImGui 在 
 
 ## 能力矩阵
 
-| 能力 | update | prepare | after_prepare | render | shutdown |
+| 能力 | update | prepare_base | prepare_render_world | render | shutdown |
 |---|---:|---:|---:|---:|---:|
 | 修改 CPU scene | 是 | 否 | 否 | 否 | 仅清理 |
-| 读取 GPU scene | 间接 | 构建 | 查询 | 只读 | 释放 |
-| 同步 raycast | 否 | 否 | 是 | 否 | 否 |
+| 读取 GPU scene | 间接 / 回收拾取 | 构建 | 只读 / 上传查询 | 只读 | 释放 |
+| 异步拾取 | 回收结果 | 否 | 入队上传 | 录制 pass | 释放 |
 | 加入 RenderGraph | 否 | 否 | 否 | 是 | 否 |
 | 释放 Renderer 资源 | 否 | 否 | 否 | 否 | 是 |
 

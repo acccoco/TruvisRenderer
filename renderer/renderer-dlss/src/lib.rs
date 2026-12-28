@@ -133,7 +133,7 @@ impl Dlss
         })
     }
 
-    /// 冻结 prepare 与 after_prepare 得出的本帧输入。图像句柄仅用于当前帧录制。
+    /// 冻结本帧输入。图像句柄仅用于当前帧录制。
     pub fn frame(&self, timing: &FrameTiming) -> DlssFrame
     {
         let targets = self.targets.as_ref().expect("DLSS targets not initialized");

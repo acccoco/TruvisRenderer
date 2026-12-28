@@ -1,3 +1,4 @@
+#pragma once
 #include "abi/engine/mod.slangi"
 
 /// selection outline pass 的 shader-visible ABI。
@@ -19,17 +20,12 @@ static const uint SET_NUM = engine::binding::GLOBAL_SETS_COUNT;
 Texture2D<float> mask_texture;
 #endif
 
-/// mask pass 每次 draw 更新的最小 push constant。
+/// mask pass 每次 draw 更新的最小 push constant（64 字节，16 字节对齐）。
 ///
-/// frame data 与 GPU scene 通过全局 set 2 读取，避免把 UBO 当成 buffer device address
-/// 传入 shader；这里仅保留 draw-local 的稳定 instance slot 与 submesh index。
+/// 直接携带选中对象的世界矩阵，摆脱对 GpuScene 的依赖，使所有渲染模式都能复用公用描边。
 struct MaskPushConstant
 {
-    uint instance_idx;
-    uint submesh_idx;
-    /// 保持 push constant size 为 16 字节倍数，便于 pipeline range 与增量更新稳定。
-    uint _padding_0;
-    uint _padding_1;
+    float4x4 model;
 };
 
 /// composite pass 的全屏采样参数。

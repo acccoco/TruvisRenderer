@@ -3,7 +3,7 @@
 两个 App 共用的 CPU 启动场景与参数模块，不依赖 Tauri、Editor bridge 或具体 Renderer。
 
 - `InitialScene`：固定 Manual、Sponza、Cornell 三种预设，默认 Manual。
-- `StartupOptions`：统一解析 `--scene value`、`--scene=value`、`--help` 和 `-h`；App 在创建窗口前处理结果。
+- `StartupOptions`：统一解析 `--scene value`、`--scene=value`、`--mode value`、`--mode=value`、`--help` 和 `-h`；App 在创建窗口前校验并处理结果。
 - `SceneInitializer`：由 App Client 持有，只在 RenderThread 的 initialize/update 阶段借用 `GameWorld` 和初始相机。
 - 私有场景模块负责相机、灯光、材质和布局；Manual/Sponza 复用一份材质样本定义。
 

@@ -116,6 +116,7 @@ impl RenderLoop {
                 }
             }
 
+            render_loop.apply_pending_reconfigure();
             render_loop.apply_pending_scale_factor();
             render_loop.run_frame();
         }
@@ -149,6 +150,8 @@ impl RenderLoop {
         self.scale_factor = scale_factor;
         let mut render_runtime = Self::new_render_runtime(raw_display);
         {
+            let initial_caps = self.renderer.initial_base_capabilities();
+            render_runtime.reconfigure_capabilities(initial_caps);
             let runtime = render_runtime.init_after_window(raw_display, raw_window, window_size);
             let mut renderer_ctx = RendererInitCtx {
                 runtime,
@@ -216,15 +219,15 @@ impl RenderLoop {
             return;
         }
 
-        {
-            let _span = tracy_client::span!("RenderLoop::prepare");
+        let changed_nodes = {
+            let _span = tracy_client::span!("RenderLoop::prepare_base");
             let frame_input = renderer.render_frame_input(render_runtime.frame_state());
-            render_runtime.prepare(&frame_input);
-        }
+            render_runtime.prepare_base(&frame_input)
+        };
         {
-            let _span = tracy_client::span!("RenderLoop::after_prepare");
-            let mut ray_cast_ctx = render_runtime.ray_cast_phase();
-            renderer.after_prepare(&mut ray_cast_ctx);
+            let _span = tracy_client::span!("RenderLoop::prepare_render_world");
+            let mut prepare_ctx = render_runtime.prepare_world_phase(&changed_nodes);
+            renderer.prepare_render_world(&mut prepare_ctx);
         }
 
         {
@@ -252,6 +255,16 @@ impl RenderLoop {
         } else {
             self.input_events.push(event);
         }
+    }
+
+    /// 在帧间 GPU idle 安全点执行渲染模式切换与底座能力重配。
+    fn apply_pending_reconfigure(&mut self) {
+        if !self.renderer.has_pending_reconfigure() {
+            return;
+        }
+        let runtime = self.render_runtime.as_mut().expect("RenderRuntime missing for reconfigure");
+        let mut ctx = runtime.reconfigure_phase();
+        self.renderer.reconfigure(&mut ctx);
     }
 
     /// DPI 不依赖 swapchain resize；即使物理尺寸不变，也在新 ImGui frame 前交付一次最终值。

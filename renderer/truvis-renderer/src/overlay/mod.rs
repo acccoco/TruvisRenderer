@@ -1,24 +1,22 @@
 //! Truvis Renderer 级 ImGui overlay 编排。
 //!
-//! 组合渲染设置与诊断视图。控件只修改 Renderer 持有的设置，GPU 资源和提交仍由各子系统管理。
+//! 公共页签与框架由宿主持有；模式专属控件通过 `RenderMode` trait 回调注入，宿主不感知模式私有配置。
 
-mod controls;
 pub(crate) mod geometry;
 pub(crate) mod light;
 pub(crate) mod viewport;
 
-use renderer_dlss::DlssOptions;
+use renderer_common::SdrPostProcessSettings;
 use renderer_imgui::{DebugImageSelectorView, DebugInfoOverlay, FrameStatsOverlayData};
 use renderer_kit::debug_image::{DebugImageOption, DebugImageSelection};
-use renderer_subsystems::{OfflineRenderSettings, PathTracingCommonSettings, RealtimeRenderSettings, RenderMode};
+use renderer_kit::picking::PickResult;
 use truvis_asset::material::{CoverageMode, MaterialClass, MaterialData};
 use truvis_render_runtime::assets::AssetSystem;
-use truvis_render_runtime::ray_cast::RayCastResult;
 
-use self::controls::RenderControlsOverlay;
-use crate::truvis_renderer::ClickRayCastProbe;
+use crate::interaction::PickTracker;
+use crate::mode_slot::ModeSlot;
+use crate::presentation::SHARED_SDR_DEBUG_OPTION;
 
-/// 主面板与轻量 HUD 的显示策略；页签和滚动状态由 ImGui context 持有。
 pub struct TruvisOverlayOptions {
     pub show_window: bool,
     pub show_fps_hud: bool,
@@ -47,24 +45,31 @@ impl TruvisOverlayUi {
         &mut self.options
     }
 
-    /// 只组织当前可见控件；配置归一化和 picking 执行由 Renderer 的固定阶段维护。
-    pub(crate) fn build(&mut self, frame: TruvisOverlayFrame<'_>) {
-        let TruvisOverlayFrame {
-            ui,
-            ui_scale,
-            stats,
-            mut render_controls,
-            raycast,
-            mut debug_images,
-        } = frame;
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build(
+        &mut self,
+        ui: &imgui::Ui,
+        ui_scale: f32,
+        stats: &FrameStatsOverlayData<'_>,
+        mode_slot: &mut ModeSlot,
+        post_process: &mut SdrPostProcessSettings,
+        sky_enabled: &mut bool,
+        sky_brightness: &mut f32,
+        pick_tracker: &PickTracker,
+        assets: &AssetSystem,
+        debug_selection: &mut DebugImageSelection,
+    ) {
         if self.options.show_fps_hud {
-            DebugInfoOverlay::build_fps_hud(ui, &stats);
+            DebugInfoOverlay::build_fps_hud(ui, stats);
         }
         if !self.options.show_window {
             return;
         }
 
-        // 这些值以 100% DPI 下的物理像素为基准，只缩放首次出现时的主窗口几何。
+        let mut debug_options: Vec<DebugImageOption> = vec![SHARED_SDR_DEBUG_OPTION];
+        debug_options.extend_from_slice(mode_slot.active().debug_image_options());
+        debug_selection.normalize_options(&debug_options);
+
         ui.window("Truvis Overlay")
             .position([10.0 * ui_scale, 40.0 * ui_scale], imgui::Condition::FirstUseEver)
             .size([320.0 * ui_scale, 340.0 * ui_scale], imgui::Condition::FirstUseEver)
@@ -72,24 +77,31 @@ impl TruvisOverlayUi {
             .scroll_bar(false)
             .scrollable(false)
             .build(|| {
-                RenderControlsOverlay::build_render_mode_section(
-                    ui,
-                    render_controls.render_mode,
-                    render_controls.offline_sample_count,
-                );
+                mode_slot.build_selector_ui(ui);
                 if let Some(_tabs) = ui.tab_bar_with_flags("TruvisTabs", imgui::TabBarFlags::FITTING_POLICY_SCROLL) {
-                    Self::build_tab(ui, "Render", || Self::draw_render_tab(ui, &mut render_controls));
-                    Self::build_tab(ui, "Sky", || Self::draw_sky_tab(ui, &mut render_controls));
-                    Self::build_tab(ui, "Post", || Self::draw_post_tab(ui, &mut render_controls));
-                    Self::build_tab(ui, "Picking", || Self::draw_raycast_contents(ui, &raycast));
+                    Self::build_tab(ui, "Render", || mode_slot.active_mut().build_render_ui(ui));
+                    Self::build_tab(ui, "Sky", || {
+                        ui.checkbox("Environment Enabled", sky_enabled);
+                        mode_slot.active_mut().build_sky_extra_ui(ui);
+                        ui.slider_config("Sky Brightness", 0.0_f32, 32.0_f32)
+                            .display_format("%.2f")
+                            .build(sky_brightness);
+                    });
+                    Self::build_tab(ui, "Post", || post_process.build_ui(ui));
+                    Self::build_tab(ui, "Picking", || Self::draw_picking_contents(ui, pick_tracker, assets));
                     Self::build_tab(ui, "Debug", || {
-                        Self::draw_debug_tab(ui, &stats, &mut render_controls, &mut debug_images);
+                        mode_slot.active_mut().build_debug_ui(ui);
+                        ui.separator();
+                        ui.text("Debug Images");
+                        DebugImageSelectorView::build_contents(ui, debug_selection, &debug_options);
+                        ui.separator();
+                        ui.text("Diagnostics");
+                        DebugInfoOverlay::build_frame_stats_section(ui, stats);
                     });
                 }
             });
     }
 
-    /// tab 自动压入自己的 ID，使各页 child 的滚动和折叠状态独立且跨切页保留。
     fn build_tab(ui: &imgui::Ui, label: &str, build: impl FnOnce()) {
         if let Some(_tab) = ui.tab_item(label) {
             ui.child_window("Contents").size([0.0, 0.0]).build(|| {
@@ -99,92 +111,40 @@ impl TruvisOverlayUi {
         }
     }
 
-    fn draw_render_tab(ui: &imgui::Ui, controls: &mut RenderControlsData<'_>) {
-        ui.text("Sampling");
-        RenderControlsOverlay::build_sampling_section(
-            ui,
-            *controls.render_mode,
-            controls.common_settings,
-            controls.offline_settings,
-        );
-        ui.separator();
-        ui.text("Realtime");
-        RenderControlsOverlay::build_realtime_settings_section(ui, *controls.render_mode, controls.realtime_settings);
-        ui.separator();
-        ui.text("Reconstruction");
-        RenderControlsOverlay::build_dlss_section_for_mode(ui, *controls.render_mode, controls.dlss_options);
-    }
+    fn draw_picking_contents(ui: &imgui::Ui, tracker: &PickTracker, assets: &AssetSystem) {
+        ui.text("Trigger: left mouse click (async)");
+        ui.text(if tracker.has_pending_click() { "Status: pending" } else { "Status: idle" });
 
-    fn draw_sky_tab(ui: &imgui::Ui, controls: &mut RenderControlsData<'_>) {
-        ui.checkbox("Environment Enabled", controls.sky_enabled);
-        RenderControlsOverlay::build_sky_section(
-            ui,
-            &mut controls.common_settings.sky_sampling_mode,
-            controls.sky_brightness,
-        );
-    }
-
-    fn draw_post_tab(ui: &imgui::Ui, controls: &mut RenderControlsData<'_>) {
-        RenderControlsOverlay::build_post_process_section(ui, &mut controls.common_settings.post_process);
-    }
-
-    fn draw_debug_tab(
-        ui: &imgui::Ui,
-        stats: &FrameStatsOverlayData<'_>,
-        controls: &mut RenderControlsData<'_>,
-        debug_images: &mut DebugImageSelectionData<'_>,
-    ) {
-        RenderControlsOverlay::build_debug_channel_section(
-            ui,
-            *controls.render_mode,
-            controls.realtime_settings,
-            controls.offline_settings,
-        );
-        ui.separator();
-        ui.text("Debug Images");
-        debug_images.build_contents(ui, *controls.render_mode);
-        ui.separator();
-        ui.text("Diagnostics");
-        DebugInfoOverlay::build_frame_stats_section(ui, stats);
-    }
-
-    fn draw_raycast_contents(ui: &imgui::Ui, raycast: &RaycastOverlayData<'_>) {
-        ui.text("Trigger: left mouse click");
-        if raycast.probe.has_pending_cast() {
-            ui.text("Status: pending");
-        } else {
-            ui.text("Status: idle");
-        }
-
-        if let Some(screen_pos) = raycast.probe.last_screen_pos() {
+        if let Some(screen_pos) = tracker.last_screen_pos() {
             ui.text(format!("Last click: ({:.0}, {:.0})", screen_pos.x, screen_pos.y));
         } else {
             ui.text("Last click: never");
         }
 
-        if let Some(last_cast_time_s) = raycast.probe.last_cast_time_s() {
-            ui.text(format!("Last cast at: {:.2}s", last_cast_time_s));
+        if let Some(last_cast_time_s) = tracker.last_cast_time_s() {
+            ui.text(format!("Last pick at: {:.2}s", last_cast_time_s));
         } else {
-            ui.text("Last cast: never");
+            ui.text("Last pick: never");
         }
         ui.separator();
 
-        if let Some(error) = raycast.probe.last_error() {
+        if let Some(error) = tracker.last_error() {
             ui.text_wrapped(format!("Error: {error}"));
             return;
         }
 
-        match raycast.probe.last_result() {
-            Some(RayCastResult::Miss) => {
-                ui.text("Result: Miss");
-            }
-            Some(RayCastResult::Hit(hit)) => {
+        match tracker.last_result() {
+            Some(PickResult::Miss) => ui.text("Result: Miss"),
+            Some(PickResult::Hit(hit)) => {
                 ui.text("Result: Hit");
                 ui.text(format!("Node: {:?}", hit.node));
                 ui.text(format!("Mesh: {:?}", hit.mesh));
                 ui.text(format!("Material: {:?}", hit.material));
                 ui.text(format!("Submesh: {}", hit.submesh_index));
-                ui.text(format!("Primitive: {}", hit.primitive_index));
+                match hit.primitive_index {
+                    Some(prim) => ui.text(format!("Primitive: {prim}")),
+                    None => ui.text_disabled("Primitive: N/A (ID Buffer)"),
+                }
                 if ui.collapsing_header("Geometry", imgui::TreeNodeFlags::DEFAULT_OPEN) {
                     ui.text(format!("Hit T: {:.3}", hit.hit_t));
                     ui.text(format!(
@@ -195,15 +155,16 @@ impl TruvisOverlayUi {
                         "Normal: ({:.2}, {:.2}, {:.2})",
                         hit.normal_ws.x, hit.normal_ws.y, hit.normal_ws.z
                     ));
-                    ui.text(format!("UV: ({:.3}, {:.3})", hit.uv.x, hit.uv.y));
+                    match hit.uv {
+                        Some(uv) => ui.text(format!("UV: ({:.3}, {:.3})", uv.x, uv.y)),
+                        None => ui.text_disabled("UV: N/A (ID Buffer)"),
+                    }
                 }
                 if ui.collapsing_header("Material", imgui::TreeNodeFlags::empty()) {
-                    Self::draw_material_info(ui, raycast.assets.material_data(hit.material));
+                    Self::draw_material_info(ui, assets.material_data(hit.material));
                 }
             }
-            None => {
-                ui.text("Result: waiting");
-            }
+            None => ui.text("Result: waiting"),
         }
     }
 
@@ -212,7 +173,6 @@ impl TruvisOverlayUi {
             ui.text("Material data: unavailable");
             return;
         };
-
         ui.text_wrapped(format!("Material name: {}", material.name));
         ui.text(format!(
             "Base color: ({:.3}, {:.3}, {:.3}, {:.3})",
@@ -223,8 +183,6 @@ impl TruvisOverlayUi {
         ui.text(format!("Class: {}", Self::material_class_label(material.class)));
         ui.text(format!("Coverage: {}", Self::coverage_label(material.coverage)));
         ui.text(format!("Alpha factor: {:.3}", material.base_color.w));
-        ui.text(format!("Diffuse texture: {:?}", material.textures[0]));
-        ui.text(format!("Normal texture: {:?}", material.textures[2]));
     }
 
     fn material_class_label(class: MaterialClass) -> String {
@@ -242,46 +200,5 @@ impl TruvisOverlayUi {
             CoverageMode::Opaque => "Opaque".to_string(),
             CoverageMode::AlphaMask { alpha_cutoff } => format!("AlphaMask cutoff={alpha_cutoff:.3}"),
         }
-    }
-}
-
-pub(crate) struct TruvisOverlayFrame<'a> {
-    pub(crate) ui: &'a imgui::Ui,
-    pub(crate) ui_scale: f32,
-    pub(crate) stats: FrameStatsOverlayData<'a>,
-    pub(crate) render_controls: RenderControlsData<'a>,
-    pub(crate) raycast: RaycastOverlayData<'a>,
-    pub(crate) debug_images: DebugImageSelectionData<'a>,
-}
-
-pub(crate) struct RenderControlsData<'a> {
-    pub(crate) render_mode: &'a mut RenderMode,
-    pub(crate) dlss_options: &'a mut DlssOptions,
-    pub(crate) common_settings: &'a mut PathTracingCommonSettings,
-    pub(crate) realtime_settings: &'a mut RealtimeRenderSettings,
-    pub(crate) offline_settings: &'a mut OfflineRenderSettings,
-    pub(crate) offline_sample_count: u32,
-    pub(crate) sky_brightness: &'a mut f32,
-    pub(crate) sky_enabled: &'a mut bool,
-}
-
-pub(crate) struct RaycastOverlayData<'a> {
-    pub(crate) probe: &'a ClickRayCastProbe,
-    pub(crate) assets: &'a AssetSystem,
-}
-
-pub(crate) struct DebugImageSelectionData<'a> {
-    pub(crate) selection: &'a mut DebugImageSelection,
-    pub(crate) realtime_options: &'static [DebugImageOption],
-    pub(crate) offline_options: &'static [DebugImageOption],
-}
-
-impl DebugImageSelectionData<'_> {
-    fn build_contents(&mut self, ui: &imgui::Ui, render_mode: RenderMode) {
-        let options = match render_mode {
-            RenderMode::Realtime => self.realtime_options,
-            RenderMode::Offline => self.offline_options,
-        };
-        DebugImageSelectorView::build_contents(ui, self.selection, options);
     }
 }

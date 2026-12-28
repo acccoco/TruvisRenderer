@@ -8,19 +8,14 @@ init/update 向业务层提供场景、资产与导入入口，prepare 生成 pa
 ## 职责边界
 
 - 拥有 `Gfx` root owner，并保证所有 GPU 子资源先于 `Gfx` 销毁。
-- 提供 `begin_frame`、`update_phase`、`prepare`、`render_phase`、`present`、`end_frame`、
-  `handle_resize`、`shutdown_phase` 和 `destroy` 等生命周期入口。
-- 产出 `RenderRuntimeInitCtx`、`RenderRuntimeUpdateCtx`、`RenderRuntimeRenderCtx`、
-  `RenderRuntimeRayCastCtx`、`RenderRuntimeResizeCtx` 和 `RenderRuntimeShutdownCtx`，让上层只能在对应阶段访问窄化能力。
-- 负责 CPU scene/assets 到 render-side GPU 表示的桥接，包括 texture upload、mesh upload、
-  material slot、instance slot、GPU scene buffer、BLAS/TLAS 和 raster draw cache。
-- 在 `prepare` 完成后提供 runtime-owned 同步 raycast 服务，把 GPU hit 的 instance slot
-  与 submesh index 转回 CPU `NodeHandle` / `MeshAssetHandle` / `MaterialAssetHandle`。
-- 提供 `WorldSubmeshSelection` 与只读 selection raster view，把 Renderer 提供的 CPU
-  `NodeHandle + MeshAssetHandle + submesh_index` 解析到当前 prepare 快照中的 active raster draw；pending、stale
-  或 submesh 越界选择只会跳过绘制，不向上层暴露 GPU slot。
+- 提供 `begin_frame`、`update_phase`、`prepare_base`、`render_phase`、`present`、`end_frame`、
+  `handle_resize`、`reconfigure`、`shutdown_phase` 和 `destroy` 等生命周期入口。
+- 产出 `RenderRuntimeInitCtx`、`RenderRuntimeUpdateCtx`、`RenderRuntimePrepareCtx`、`RenderRuntimeRenderCtx`、
+  `RenderRuntimeReconfigureCtx`、`RenderRuntimeResizeCtx` 和 `RenderRuntimeShutdownCtx`，让上层只能在对应阶段访问窄化能力。
+- 通过 `BaseSceneServices` 按激活渲染模式声明的 `BaseCapabilities` 按需启停 `GpuSceneService`、`SceneTlas`、`instance_motion_history` 与 `GpuSkyStore`（未声明服务零显存、零更新开销；模式切换关闭 `tlas` 时在 GPU idle 点调用 `release_all_blas`）。
+- 仅保留常驻 `VertexLayoutSoA3D` 几何上传与按需 BLAS 构建（`AssetSystem::mesh_geometries` 供光栅化模式与解耦后的公用描边直接读取）。
 - 负责 surface/swapchain/present image wrapper、acquire/present semaphore 与窗口 resize 重建。
-- 不负责窗口事件循环、具体 Renderer/子系统编排、GUI RenderGraph 适配、Assimp 文件导入或具体 pass 逻辑。
+- 不负责窗口事件循环、具体渲染模式/子系统编排、同步 raycast、draw cache、GUI RenderGraph 适配或 Assimp 文件导入。
 
 ## 状态所有权
 
@@ -146,8 +141,8 @@ selection 与同步 raycast 只查询当前 prepare 快照，
 - `AnalyticLightTable` 对账 analytic light revision，按 FIF 持有 point / spot / area light structured buffer；
   变化时标记全部 FIF，当前 frame label 使用前上传最新 GameWorld 的灯光快照，并向 scene root 提供
   device address、count 和 analytic light version。
-- `RayCastService` 持有 runtime 私有的专用 ray tracing pipeline/SBT、可增长 ray/result/readback buffer、
-  command pool 和 fence；它由 runtime 拥有，不进入 RenderGraph，也不通过 Renderer 层 pass crate 暴露。
+- `BaseSceneView` 实现 `RenderSceneView` 并公开 `capabilities()`、`instance_record(slot)` 与 `instance_slot_of(node)`，供各渲染模式构建自有 `RenderWorld` 与还原异步拾取结果。
+- 同步 `RayCastService`、`WorldSubmeshRasterView` 和底座 `RasterDrawCache` 已移除；拾取与光栅绘制批次均下沉到对应渲染模式 crate 与 `renderer-common`。
 - `SwapchainPresenter` 拥有 surface、swapchain wrapper、swapchain image/view handle 和 present 同步对象；
   Renderer/子系统只通过 `PresentView` 查询 swapchain 信息，并通过 `ImportedPresentTarget` 接入 RenderGraph，不直接访问 owner 字段或 semaphore。
   窗口初始化拒绝覆盖已有 Presenter；构造时逐项持有新资源，未提交阶段失败显式回收。
@@ -174,10 +169,8 @@ selection 与同步 raycast 只查询当前 prepare 快照，
   runtime 私有 bridge 读取上传缓存。只读 scene 不等于禁止调用底层 GPU 分配或提交接口。
 - render 阶段的 `ShaderBindingView` 只暴露 global set layouts/sets；固定管线 image 由各 pass 解析 view handle 并写入
   自己的 local descriptor，不能反查或依赖全局 bindless slot。
-- `RenderRuntimeRayCastCtx` 只暴露同步批量 raycast 调用；Renderer 应在 `after_prepare`
-  阶段使用它，update/input 阶段不提供该接口。
-- `RenderRuntimeRenderCtx` 除普通 `RenderSceneView` 外，还暴露 `WorldSubmeshRasterView` trait
-  object，供 Renderer-owned selection outline 等效果以 GameWorld 选择语义录制单个 submesh raster draw。
+- `RenderRuntimePrepareCtx` 提供 `changed_nodes`、`base_scene`、`world`、`assets` 与 `history_invalidated`，供模式在 `prepare_base` 后增量同步自有 `RenderWorld`。
+- `RenderRuntimeReconfigureCtx` 仅在帧间 GPU idle 安全点提供 `shutdown_ctx()`、`reconfigure_capabilities(...)` 与 `init_ctx()` 阶段方法。
 
 ## 生命周期
 
@@ -195,9 +188,7 @@ selection 与同步 raycast 只查询当前 prepare 快照，
 - `prepare(RenderFrameInput)` 是 CPU 语义数据到 GPU 可见数据的边界：它读取 Renderer 提供的当前/上一帧视图与 jitter，
   先同步共享资产，再通过 RenderWorld 上传场景
   和 per-frame data，再刷新 per-frame descriptor。
-- `ray_cast_phase` 发生在 `prepare` 之后、`render_phase` 之前。同步 raycast 提交到
-  graphics queue，并用 fence 阻塞等待 readback；队列顺序保证它能看到本帧 prepare
-  提交的 GPU scene/TLAS。
+- `prepare_base` 完成后由 `RenderLoop` 调用 `prepare_render_world`，供激活模式同步自有 `ModeRenderWorld` 并上传异步拾取查询；不再存在阻塞式 `ray_cast_phase`。
 - `render_phase` 返回只读 render Ctx；pass 只能读取 `RenderPassRecordCtx`、`RenderSceneView`、
   present target 和 timeline，不再修改 CPU scene 或接触 manager owner。
 - `present` 只提交当前 swapchain image 到 present queue；渲染命令提交由上层 render graph 完成。

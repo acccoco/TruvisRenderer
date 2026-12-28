@@ -5,12 +5,12 @@
 //! 输入处理、UI 构建和 RenderGraph pass 贡献等具体能力继续留在各自类型上。
 
 use truvis_gfx::gfx::{GfxQueueCtx, GfxResourceCtx};
-use truvis_render_foundation::render_scene_view::RenderSceneView;
+use truvis_render_runtime::base_scene::BaseSceneView;
 use truvis_render_runtime::present::swapchain_presenter::PresentView;
 use truvis_render_runtime::{
-    RenderRuntimeInitCtx, RenderRuntimeRenderCtx, RenderRuntimeResizeCtx, RenderRuntimeShutdownCtx,
+    RenderPassRecordCtx, RenderRuntimeInitCtx, RenderRuntimeRenderCtx, RenderRuntimeResizeCtx,
+    RenderRuntimeShutdownCtx,
 };
-use truvis_render_runtime::RenderPassRecordCtx;
 
 /// 需要显式初始化和释放资源的 Renderer 内部子系统生命周期。
 ///
@@ -28,14 +28,11 @@ pub trait SubsystemLifecycle {
 }
 
 /// Renderer 传给具体渲染子系统的录制上下文；CPU scene 只读，GPU 资源能力并非只读。
-///
-/// 该上下文刻意不包含 `world_submesh_raster` 等 Renderer 专属能力；需要这些能力的
-/// 业务渲染器应由 Renderer 单独显式传入，避免把完整 runtime 权限扩散给所有子系统。
 pub struct SubsystemRenderCtx<'a> {
     pub resource_ctx: GfxResourceCtx<'a>,
     pub queue_ctx: GfxQueueCtx<'a>,
     pub record_ctx: RenderPassRecordCtx<'a>,
-    pub render_scene: &'a dyn RenderSceneView,
+    pub render_scene: BaseSceneView<'a>,
     pub present: PresentView<'a>,
 }
 

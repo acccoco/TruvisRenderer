@@ -1,0 +1,90 @@
+#pragma once
+
+#include "abi/engine/mod.slangi"
+
+/// 统一 GPU 拾取契约（RayQuery 与 Raster ID Buffer 共用查询输入和原始命中输出）。
+///
+/// 不在共享头中声明具体 binding 资源，避免 RayQuery（TLAS）与 RasterID（Texture2D）在
+/// 同一 set 的 binding 0 上出现类型冲突。
+namespace renderer
+{
+namespace render_passes
+{
+namespace picking
+{
+
+/// pass-local push descriptor set 编号，紧跟全局 set 之后。
+static const uint SET_NUM = engine::binding::GLOBAL_SETS_COUNT;
+
+/// miss 哨兵索引。
+static const uint INVALID_INDEX = 0xFFFFFFFFu;
+
+/// 单条拾取查询（48 字节，16 字节对齐）。
+struct PickQueryGpu
+{
+    /// 世界空间射线起点（RayQuery 使用）。
+    float3 origin_ws;
+    /// 射线最小有效 t。
+    float t_min;
+
+    /// 世界空间射线方向（RayQuery 使用）。
+    float3 direction_ws;
+    /// 射线最大有效 t。
+    float t_max;
+
+    /// 归一化视口坐标 [0, 1]（Raster ID Buffer 使用，左上角为 (0, 0)）。
+    float2 uv_norm;
+    /// 显式 padding，保持结构体 stride 为 16 字节倍数。
+    float _padding_0;
+    float _padding_1;
+};
+
+/// 单条原始拾取结果 readback ABI（64 字节，16 字节对齐）。
+struct RawPickHit
+{
+    /// 0 = miss，1 = hit。
+    uint hit;
+    /// 稳定 GPU instance slot；miss 时写 INVALID_INDEX。
+    uint instance_slot;
+    /// instance-local submesh index；miss 时写 INVALID_INDEX。
+    uint submesh_index;
+    /// triangle primitive index；光栅 ID 模式不可用时写 INVALID_INDEX。
+    uint primitive_index;
+
+    /// 世界空间命中位置。
+    float3 position_ws;
+    /// 命中距离 t。
+    float hit_t;
+
+    /// 世界空间朝向观察者的着色法线。
+    float3 normal_ws;
+    /// 0 = uv 无效（如光栅 ID 回读），1 = uv 有效。
+    uint has_uv;
+
+    /// 命中点 UV（has_uv == 1 时有效）。
+    float2 uv;
+    /// 显式 padding，保持结构体 stride 为 16 字节倍数。
+    float _padding_0;
+    float _padding_1;
+};
+
+/// RayQuery 拾取 compute pass push constants（16 字节）。
+struct RayQueryPickPushConstants
+{
+    uint query_count;
+    uint _padding_0;
+    uint _padding_1;
+    uint _padding_2;
+};
+
+/// Raster ID 拾取 compute pass push constants（16 字节）。
+struct RasterIdPickPushConstants
+{
+    uint2 image_size;
+    uint query_count;
+    uint _padding_0;
+};
+
+}
+}
+}

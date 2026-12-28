@@ -1,7 +1,7 @@
 use ash::vk;
 
 use renderer_kit::subsystem::SubsystemLifecycle;
-use renderer_passes::effects::viewport_overlay::{
+use renderer_common::effects::viewport_overlay::{
     ViewportOverlayPass, ViewportOverlayRgPass, ViewportOverlayVertex, ViewportOverlayVertexLayout,
 };
 use truvis_gfx::{

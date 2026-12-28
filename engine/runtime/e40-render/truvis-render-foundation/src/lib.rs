@@ -1,3 +1,4 @@
+pub mod capabilities;
 pub mod frame_label;
 pub mod handles;
 pub mod render_scene_view;

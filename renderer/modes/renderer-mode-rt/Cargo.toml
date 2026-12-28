@@ -1,0 +1,28 @@
+[package]
+name = "renderer-mode-rt"
+version = "0.1.0"
+edition = "2024"
+description = "Realtime ray tracing render mode with SHARC, DLSS SR/RR, and RayQuery picking"
+
+[dependencies]
+renderer-common = { workspace = true }
+renderer-dlss = { workspace = true }
+renderer-kit = { workspace = true }
+truvis-world = { workspace = true }
+truvis-gfx = { workspace = true }
+truvis-render-foundation = { workspace = true }
+truvis-render-graph = { workspace = true }
+truvis-render-runtime = { workspace = true }
+truvis-renderer-shader-binding = { workspace = true }
+truvis-shader-manifest = { workspace = true }
+truvis-descriptor-layout-macro = { workspace = true }
+truvis-descriptor-layout-trait = { workspace = true }
+truvis-utils = { workspace = true }
+
+ash = { workspace = true }
+enum-map = { workspace = true }
+glam = { workspace = true }
+imgui = { workspace = true }
+itertools = { workspace = true }
+log = { workspace = true }
+slotmap = { workspace = true }

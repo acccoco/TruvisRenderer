@@ -1,7 +1,6 @@
-use truvis_render_runtime::selection::WorldSubmeshSelection;
+use renderer_kit::picking::WorldSubmeshSelection;
 use truvis_asset::handle::MaterialAssetHandle;
-use truvis_world::NodeHandle;
-use truvis_world::{GameWorld, LightTarget};
+use truvis_world::{GameWorld, LightTarget, NodeHandle};
 
 /// Renderer 唯一选择状态；使用 CPU 身份，不缓存 GPU slot 或材质。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
