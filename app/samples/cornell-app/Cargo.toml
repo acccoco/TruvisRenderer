@@ -19,3 +19,7 @@ truvis-render-loop = { workspace = true }
 truvis-winit-host = { workspace = true }
 truvis-logs = { workspace = true }
 truvis-path = { workspace = true }
+
+[features]
+# 显式开启 Tracy 性能分析（`just cornell tracy` 或 `cargo run -p cornell-app --features tracy`）。
+tracy = ["truvis-render-loop/tracy"]

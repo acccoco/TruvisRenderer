@@ -82,6 +82,12 @@ just truvis no-validation
 just truvis imgui no-validation
 ```
 
+所有运行入口还可追加 `tracy` 显式开启 Tracy 性能分析；此时 Tracy 客户端只监听 `127.0.0.1:8086` 且不发送局域网广播。启动 `just tracy` 打开 Tracy Profiler 后点击 Connect 即可连接本机进程；不追加 `tracy` 时埋点编译为空操作：
+
+```nushell
+just truvis tracy
+```
+
 Truvis 与 Cornell 都默认启动 Manual 手工材质测试场景，均可选择 Sponza 或 Cornell Box。Cornell 入口使用完整 TruvisRenderer，提供不带 Tauri/Web Editor 的 standalone 窗口：
 
 ```nushell

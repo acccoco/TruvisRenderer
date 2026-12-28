@@ -159,7 +159,8 @@ log = "0.4.0"
 env_logger = "0.11.8"
 anstyle = "1.0.10"
 anstream = "0.6.21"
-tracy-client = "0.18.4"
+# 默认关闭 Tracy 客户端编译；只由最终 App 的 `tracy` feature 显式开启，开启后只监听本机回环。
+tracy-client = { version = "0.18.4", default-features = false }
 
 ###########################################################
 # 并发与数据结构 (Concurrency & Data Structures)

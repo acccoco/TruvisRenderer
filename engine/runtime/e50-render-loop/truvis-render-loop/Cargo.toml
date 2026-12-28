@@ -13,3 +13,18 @@ raw-window-handle = { workspace = true }
 crossbeam-channel = { workspace = true }
 tracy-client = { workspace = true }
 log = { workspace = true }
+
+[features]
+# 只有最终 App 通过 `just <入口> tracy` 或 `--features tracy` 显式开启；开启后只监听
+# 127.0.0.1:8086 且不发送局域网发现广播。关闭时 tracy-client 的宏与 Client::start()
+# 全部为空操作，tracy-client-sys 不编译 Tracy C++ 客户端。
+tracy = [
+    "tracy-client/enable",
+    "tracy-client/only-localhost",
+    "tracy-client/system-tracing",
+    "tracy-client/context-switch-tracing",
+    "tracy-client/sampling",
+    "tracy-client/code-transfer",
+    "tracy-client/callstack-inlines",
+    "tracy-client/crash-handler",
+]

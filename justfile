@@ -72,23 +72,23 @@ cxx:
 cxx-force:
     nu scripts/nu/cxx-cmake.nu '{{ justfile_directory() }}' all --force
 
-# 运行 Triangle 示例
+# 运行 Triangle 示例；可追加 tracy 开启本机 Tracy 性能分析
 [group('3 运行示例')]
 triangle *run_opts: shader cxx-debug (_run-cargo-bin "triangle" run_opts)
 
-# 运行 ShaderToy 示例
+# 运行 ShaderToy 示例；可追加 tracy 开启本机 Tracy 性能分析
 [group('3 运行示例')]
 shader-toy *run_opts: shader cxx-debug (_run-cargo-bin "shader-toy" run_opts)
 
-# 运行完整 TruvisRenderer 的 standalone 入口，默认 Manual；Cornell Box 使用 --scene cornell
+# 运行完整 TruvisRenderer 的 standalone 入口，默认 Manual；Cornell Box 使用 --scene cornell；可追加 tracy 开启本机 Tracy 性能分析
 [group('3 运行示例')]
 cornell *run_opts: shader cxx-debug (_run-cargo-bin "rt-cornell" run_opts)
 
-# 构建 Tauri WebView 前端后运行 Truvis 主体应用；可追加 imgui / no-validation / --scene 选项
+# 构建 Tauri WebView 前端后运行 Truvis 主体应用；可追加 imgui / no-validation / tracy / --scene 选项
 [group('3 运行示例')]
 truvis *run_opts: editor-web shader cxx-debug (_run-cargo-bin "truvis-app" run_opts)
 
-# 构建 Tauri WebView 前端后直接运行 Truvis 主体应用，不更新 shader / CXX 绑定；可追加 imgui / no-validation / --scene 选项
+# 构建 Tauri WebView 前端后直接运行 Truvis 主体应用，不更新 shader / CXX 绑定；可追加 imgui / no-validation / tracy / --scene 选项
 [group('3 运行示例')]
 truvis-direct *run_opts: editor-web (_run-cargo-bin "truvis-app" run_opts)
 
